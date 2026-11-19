@@ -23,6 +23,10 @@ import { renderGrowthJournal } from './ui/growth-journal.js';
 import { createPhotoUI } from './ui/photo.js';
 import { createObservationUI } from './ui/observation.js';
 import { renderFishArtwork, renderSpeciesPreview, renderFieldGuide } from './ui/fish-art.js';
+import {
+  BACKDROP_PRESETS, DEFAULT_BACKDROP, isDefaultBackdrop, normalizeBackdrop,
+  paintPresetBackdrop, prepareCustomBackdrop, readBackdropPref, writeBackdropPref
+} from './aquarium/backdrop.js';
 // Three.js is downloaded only when 3D is actually requested.
 let createView3D = null;
 let rendererModulePromise = null;
@@ -59,6 +63,7 @@ function writePrefs(patch) {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...readPrefs(), ...patch })); } catch { /* 隐私模式忽略 */ }
 }
 const prefs = readPrefs();
+let backdropPref = readBackdropPref(localStorage);
 const isPhone = matchMedia('(max-width: 720px)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 let quality = ['auto','low','high'].includes(prefs.quality) ? prefs.quality : 'auto';
 let stageVisible = true;
@@ -164,6 +169,7 @@ function createView(kind) {
       canvas,
       quality,
       night: state.night,
+      backdrop: backdropPref,
       reduceMotion,
       canFeed: canEditAquarium,
       onPickFish: (id) => selectFish(id),
@@ -175,6 +181,7 @@ function createView(kind) {
     canvas,
     quality,
     night: state.night,
+    backdrop: backdropPref,
     reduceMotion,
     canFeed: canEditAquarium,
     onEat: (fishId) => handleEat(fishId),
@@ -1101,8 +1108,124 @@ $('fish-name').addEventListener('keydown', (event) => {
   submitFishRename();
 });
 
+// ------------------------------------------------------------------ 鱼缸背景
+function ensureBackdropPresetsRendered() {
+  const grid = $('backdrop-presets');
+  if (!grid || grid.childElementCount) return;
+  for (const preset of BACKDROP_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'backdrop-card';
+    btn.dataset.backdropPreset = preset.id;
+    btn.setAttribute('aria-pressed', 'false');
+    const preview = document.createElement('canvas');
+    preview.className = 'backdrop-swatch';
+    preview.width = 192;
+    preview.height = 108;
+    preview.setAttribute('aria-hidden', 'true');
+    const pctx = preview.getContext('2d');
+    if (pctx) paintPresetBackdrop(preset.id, pctx, preview.width, preview.height);
+    const title = document.createElement('b');
+    title.textContent = preset.name;
+    const note = document.createElement('small');
+    note.textContent = preset.note;
+    btn.append(preview, title, note);
+    btn.onclick = () => {
+      applyBackdrop({ kind: 'preset', presetId: preset.id }, {
+        statusText: `已换上「${preset.name}」背景。`,
+        toastText: `鱼缸背景已换为「${preset.name}」。`
+      });
+    };
+    grid.append(btn);
+  }
+}
+
+function syncBackdropDialog(statusText) {
+  const grid = $('backdrop-presets');
+  if (grid) {
+    for (const btn of grid.querySelectorAll('[data-backdrop-preset]')) {
+      const active = backdropPref.kind === 'preset' && btn.dataset.backdropPreset === backdropPref.presetId;
+      btn.setAttribute('aria-pressed', String(active));
+    }
+  }
+  const customCard = $('backdrop-custom-card');
+  const customThumb = $('backdrop-custom-thumb');
+  const customName = $('backdrop-custom-name');
+  if (customCard && customThumb && customName) {
+    if (backdropPref.kind === 'custom') {
+      customCard.hidden = false;
+      customThumb.src = backdropPref.dataUrl;
+      customName.textContent = backdropPref.name || '自定义图片';
+    } else {
+      customCard.hidden = true;
+      customThumb.removeAttribute('src');
+    }
+  }
+  const clearBtn = $('backdrop-clear');
+  if (clearBtn) clearBtn.hidden = isDefaultBackdrop(backdropPref);
+  const statusEl = $('backdrop-status');
+  if (statusEl && statusText !== undefined) statusEl.textContent = statusText;
+}
+
+function applyBackdrop(nextPref, { statusText, toastText } = {}) {
+  const normalized = normalizeBackdrop(nextPref);
+  backdropPref = normalized;
+  view?.setBackdrop?.(backdropPref);
+  const saved = writeBackdropPref(backdropPref, localStorage);
+  if (!saved.ok && normalized.kind === 'custom') {
+    syncBackdropDialog(`已应用「${normalized.name}」；浏览器存储空间不足，刷新页面后会恢复默认水色。`);
+    toast('已换上背景图片（本机空间不足，刷新后将恢复默认）。');
+    return;
+  }
+  syncBackdropDialog(statusText ?? '');
+  if (toastText) toast(toastText);
+}
+
+function openBackdropDialog() {
+  if ($('more-settings')) $('more-settings').open = false;
+  ensureBackdropPresetsRendered();
+  const activeName = backdropPref.kind === 'custom'
+    ? `当前使用自定义图片「${backdropPref.name || '自定义图片'}」。`
+    : `当前使用「${BACKDROP_PRESETS.find((p) => p.id === backdropPref.presetId)?.name || '清浅水色'}」。`;
+  syncBackdropDialog(activeName);
+  $('backdrop-dialog')?.showModal();
+}
+
+$('backdrop-button')?.addEventListener('click', openBackdropDialog);
+$('decor-backdrop-button')?.addEventListener('click', openBackdropDialog);
+$('backdrop-close')?.addEventListener('click', () => $('backdrop-dialog')?.close());
+$('backdrop-clear')?.addEventListener('click', () => {
+  applyBackdrop(DEFAULT_BACKDROP, {
+    statusText: '已恢复默认的「清浅水色」背景。',
+    toastText: '鱼缸背景已恢复默认。'
+  });
+});
+$('backdrop-upload')?.addEventListener('click', () => $('backdrop-file')?.click());
+$('backdrop-file')?.addEventListener('change', async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  const uploadBtn = $('backdrop-upload');
+  const statusEl = $('backdrop-status');
+  if (uploadBtn) uploadBtn.disabled = true;
+  if (statusEl) statusEl.textContent = '正在准备图片…';
+  try {
+    const custom = await prepareCustomBackdrop(file);
+    applyBackdrop(custom, {
+      statusText: `已换上「${custom.name}」背景，仅保存在本机浏览器。`,
+      toastText: '鱼缸背景图片已换好。'
+    });
+  } catch (error) {
+    const message = error?.message || '这张图片暂时无法作为鱼缸背景，请换一张试试。';
+    if (statusEl) statusEl.textContent = message;
+    toast(message);
+  } finally {
+    if (uploadBtn) uploadBtn.disabled = false;
+    event.target.value = '';
+  }
+});
+
 // ------------------------------------------------------------------ 存档面板
-$('storage-button').onclick = () => $('storage-dialog').showModal();
+$('storage-button').onclick = () => { if ($('more-settings')) $('more-settings').open = false; $('storage-dialog').showModal(); };
 $('export').onclick = () => {
   save();
   const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
@@ -1365,6 +1488,7 @@ for (const note of document.querySelectorAll('[data-qa-note]')) note.hidden = !c
 window.__mofish = {
   get state() { return cloneState(state); },
   get renderer() { return viewMode; },
+  get backdrop() { return backdropPref.kind === 'custom' ? 'custom' : backdropPref.presetId; },
   get lightingMix() { return view?.lightingMix ?? null; },
   get cameraInfo() { return view?.cameraInfo ?? null; },
   get observing() { return Boolean(observationUI?.active); },

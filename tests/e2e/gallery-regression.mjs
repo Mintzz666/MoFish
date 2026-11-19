@@ -59,6 +59,25 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   await page.click('#add-fish');
   check('选鱼弹窗与观察册的九种成年鱼轮廓一致',await page.evaluate(`(()=>{const g=[...document.querySelectorAll('#guide-grid .guide-art svg')].map(s=>s.outerHTML),s=[...document.querySelectorAll('#species-options .species-card svg')].map(e=>e.outerHTML);return g.length===9&&s.length===9&&g.every((v,i)=>v===s[i]);})()`));
   await page.evaluate(`document.getElementById('species-dialog').close()`);
+  const texBeforeBackdrop=await page.evaluate(`window.__mofish.resourceInfo?.textures`);
+  await page.click('#more-button');await page.click('#backdrop-button');
+  const backdropOpen=await page.evaluate(`(()=>{const d=document.getElementById('backdrop-dialog'),cards=[...document.querySelectorAll('#backdrop-presets .backdrop-card')];return {open:d.open,count:cards.length,tall:cards.every(c=>c.getBoundingClientRect().height>=44)};})()`);
+  check('鱼缸背景弹窗展示五款内置候选且触控尺寸达标',backdropOpen.open&&backdropOpen.count===5&&backdropOpen.tall,JSON.stringify(backdropOpen));
+  await page.click('[data-backdrop-preset="mist"]');
+  const mistOk=await page.evaluate(`window.__mofish.backdrop==='mist'&&JSON.parse(localStorage.getItem('mofish.backdrop')||'{}').presetId==='mist'`);
+  check('切换内置背景即时生效并保存在本机',mistOk);
+  await page.click('#backdrop-close');await page.shot('gallery-backdrop-mist.png');
+  await page.click('#more-button');await page.click('#backdrop-button');
+  await page.click('[data-backdrop-preset="deep"]');await page.click('#backdrop-close');await page.shot('gallery-backdrop-deep.png');
+  await page.click('#more-button');await page.click('#backdrop-button');
+  await page.evaluate(`(async()=>{const c=document.createElement('canvas');c.width=96;c.height=54;const ctx=c.getContext('2d');ctx.fillStyle='#5c8fa6';ctx.fillRect(0,0,96,54);ctx.fillStyle='#f4c67a';ctx.beginPath();ctx.arc(72,18,12,0,Math.PI*2);ctx.fill();const blob=await new Promise(r=>c.toBlob(r,'image/png'));const file=new File([blob],'sunset-window.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(file);const input=document.getElementById('backdrop-file');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  const customReady=await waitFor(page,`window.__mofish.backdrop==='custom'&&!document.getElementById('backdrop-custom-card').hidden&&document.getElementById('backdrop-custom-thumb').complete&&document.getElementById('backdrop-custom-thumb').naturalWidth>0`,{timeoutMs:6000});
+  const texAfterBackdrop=await page.evaluate(`window.__mofish.resourceInfo?.textures`);
+  check('支持本机上传自定义背景图且不增WebGL贴图泄漏',Boolean(customReady)&&texAfterBackdrop===texBeforeBackdrop,JSON.stringify({customReady,texBeforeBackdrop,texAfterBackdrop}));
+  await page.click('#backdrop-clear');
+  const cleared=await page.evaluate(`window.__mofish.backdrop==='default'&&localStorage.getItem('mofish.backdrop')===null&&document.getElementById('backdrop-custom-card').hidden`);
+  check('一键恢复默认水色并清理本机自定义背景',cleared);
+  await page.click('#backdrop-close');
   // Freeze only the isolated guest clock so normal 15s growth cannot masquerade as a photo edit.
   await page.evaluate(`window.__galleryRealNow=Date.now;const stamp=Date.now();Date.now=()=>stamp;document.dispatchEvent(new Event('visibilitychange'));window.__galleryURLLive=new Set();window.__galleryCreate=URL.createObjectURL;window.__galleryRevoke=URL.revokeObjectURL;URL.createObjectURL=function(blob){const u=window.__galleryCreate.call(URL,blob);window.__galleryLastBlob=blob;window.__galleryURLLive.add(u);return u;};URL.revokeObjectURL=function(u){window.__galleryURLLive.delete(u);return window.__galleryRevoke.call(URL,u);}`);
   const downloads=path.join(runDir,'downloads');mkdirSync(downloads);

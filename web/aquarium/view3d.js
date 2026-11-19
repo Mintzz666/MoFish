@@ -28,6 +28,7 @@ export function createView3D({
   canvas,
   quality = 'high',
   night = false,
+  backdrop = null,
   onEat = () => {},
   onPickFish = () => {},
   onPickDecor = () => {},
@@ -71,6 +72,7 @@ export function createView3D({
   let pointers = new Map();
   let lastPinch = 0;
   let nightTarget = night;
+  let currentBackdrop = backdrop;
   let needsResize = true;
   let requestedVisible = true;
   let appliedEffectsLevel = -1;
@@ -137,6 +139,7 @@ export function createView3D({
       powerPreference: initialQuality === 'high' ? 'high-performance' : 'low-power' });
     appliedEffectsLevel = renderPolicy.effectsLevel;
     scene3d.setNight(nightTarget ? 1 : 0);
+    if (currentBackdrop) scene3d.setBackdrop(currentBackdrop);
     scene3d.resize(canvas.clientWidth || 800, canvas.clientHeight || 480);
 
     const foodGeo = new THREE.IcosahedronGeometry(0.016, 0);
@@ -202,7 +205,7 @@ export function createView3D({
       }
       agent.fish = fish;
       agent.appearance = appearance;
-      const scale = type.body.len * fishSizeFactor(fish.growth) * appearance.lenScale * 1.48;
+      const scale = type.body.len * fishSizeFactor(fish.growth) * appearance.lenScale * 1.58;
       agent.group.scale.setScalar(scale);
       if (agent.visualScale == null) agent.visualScale = scale;
       agent.visualScale = scale;
@@ -949,6 +952,11 @@ export function createView3D({
     scene3d?.setNight(nightTarget);
   }
 
+  function setBackdrop(pref) {
+    currentBackdrop = pref;
+    scene3d?.setBackdrop?.(pref);
+  }
+
   function nudgeSelected(transform) {
     if (!selection) return null;
     const node = decorNodes.get(selection);
@@ -992,7 +1000,7 @@ export function createView3D({
   canvas.addEventListener('webglcontextlost', onContextLost, { signal: listenerController.signal });
 
   return {
-    setState, setMode, setPlayMode, greetFish, setNight, feedRandom, resize, pause, resume, dispose,
+    setState, setMode, setPlayMode, greetFish, setNight, setBackdrop, feedRandom, resize, pause, resume, dispose,
     captureFrame, resetCamera,
     get cameraInfo() { return getCameraInfo(); },
     setQualityPolicy, setActivity, notifyInteraction,

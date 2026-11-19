@@ -166,6 +166,7 @@ main { max-width: 1440px; margin: auto; padding: 1rem clamp(1rem, 3vw, 2.5rem) 1
 .panel { min-width: 0; }
 .editor-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .4rem; }
 .editor-heading .eyebrow { margin: 0; }
+.editor-heading-actions { display: inline-flex; align-items: center; gap: .35rem; }
 .panel-head { margin: .1rem 0 1rem; }
 .panel-head h2 { color: var(--ink); font-size: 1rem; line-height: 1.45; font-weight: 570; }
 .panel-empty { color: var(--muted); font-size: .8rem; padding: .5rem 0; }
@@ -293,6 +294,22 @@ dialog details p { color: var(--muted); font-size: .76rem; line-height: 1.8; ove
 .guide-meta { display: grid; gap: .35rem; margin-top: .6rem; color: var(--ink-soft); font-size: .73rem; line-height: 1.65; }
 .guide-meta p { margin: 0; }
 .guide-note { margin-top: .6rem; font-size: .71rem; line-height: 1.75; color: var(--muted); }
+.backdrop-dialog { width: min(50rem, calc(100vw - 2rem)); }
+.backdrop-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; margin-top: 1rem; }
+.backdrop-card { display: grid; gap: .42rem; min-width: 0; min-height: 44px; padding: .55rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, transform .14s ease; }
+.backdrop-card:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+.backdrop-card[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.backdrop-swatch { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; }
+.backdrop-card b { font-size: .82rem; font-weight: 600; line-height: 1.3; }
+.backdrop-card small { color: var(--muted); font-size: .68rem; line-height: 1.5; }
+.backdrop-custom { display: flex; align-items: center; gap: .8rem; margin-top: .9rem; padding: .65rem; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent-soft); }
+.backdrop-custom[hidden] { display: none; }
+.backdrop-custom-thumb { width: 108px; aspect-ratio: 16 / 9; flex-shrink: 0; border-radius: 7px; border: 1px solid var(--line); object-fit: cover; background: var(--bg); }
+.backdrop-custom-meta { min-width: 0; }
+.backdrop-custom-meta b { display: block; font-size: .82rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backdrop-custom-meta .note { margin-top: .2rem; }
+.backdrop-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+.backdrop-actions > button { flex: 0 1 auto; }
 
 /* Desktop contextual inspector. Until opened there is genuinely no reserved rail. */
 @media (min-width: 1024px) {
@@ -401,6 +418,11 @@ body.is-observing > dialog { visibility: visible; }
   .guide-art svg { height: 70px; }
   .guide-meta { font-size: .67rem; }
   .guide-note { font-size: .65rem; }
+  .backdrop-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+  .backdrop-card { padding: .45rem; }
+  .backdrop-custom { flex-direction: column; align-items: stretch; }
+  .backdrop-custom-thumb { width: 100%; }
+  .backdrop-actions > button { flex: 1 1 auto; }
   footer { font-size: .61rem; margin-inline: 12px; }
 }
 @media (orientation: landscape) and (max-height: 560px) {

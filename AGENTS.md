@@ -1,5 +1,14 @@
 # MoFish collaboration and release policy
 
+## User communication style (non-technical, user-first)
+
+The user is developing MoFish out of personal interest and is not a coding or software-engineering specialist. Always follow these communication rules when talking with the user in chat:
+
+- Speak from the **user and product experience perspective** in plain, natural everyday Chinese (what the screen looks like, what buttons to click, how the fish/water/sound feel).
+- **Do NOT** list code file paths (such as `web/aquarium/fish.js`), function/variable names, command lines, commit hashes, or narrow programming jargon (such as WebGL, CanvasTexture, DOM, schema, RPC) in replies to the user unless they explicitly ask for technical details.
+- When asking the user to make a decision, explain the options with simple visual descriptions or everyday examples so choices are immediately clear.
+- Keep technical details, file paths, and detailed test metrics inside internal developer documents (such as `docs/HANDOFF.md`) for agent-to-agent continuity rather than cluttering chat replies.
+
 ## User-approved version hook
 
 The user requested this workflow: only when they accept a version, invoke the release hook to manage it on GitHub. This instruction persists across chats working in this repository.

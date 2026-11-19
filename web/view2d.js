@@ -6,6 +6,7 @@
 import { FISH_TYPE_BY_ID, DECOR_KINDS } from './catalog.js';
 import { fishAppearance, decorAppearance, fishSizeFactor, fishProportions, mulberry32, hashSeed } from './model.js';
 import { angleDelta, turnToward, uprightFishPose } from './aquarium/sprite-motion.js';
+import { drawCoverImage, isDefaultBackdrop, normalizeBackdrop, paintPresetBackdrop } from './aquarium/backdrop.js';
 import { createRenderPolicy } from './render-policy.js';
 import { copyCanvasFrame } from './capture-frame.js';
 
@@ -15,6 +16,7 @@ const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 export function createView2D({
   canvas,
   night = false,
+  backdrop = null,
   reduceMotion = false,
   onPickFish = () => {},
   onEat = () => {},
@@ -50,6 +52,9 @@ export function createView2D({
   const ripples = [];
   let requestedVisible = true;
   let appliedEffectsLevel = -1;
+  let backdropCanvas = null;
+  let backdropReady = false;
+  let backdropSerial = 0;
 
   const now = () => globalThis.performance?.now?.() ?? Date.now();
 
@@ -122,6 +127,47 @@ export function createView2D({
 
   function setNight(on) {
     isNight = Boolean(on);
+  }
+
+  function ensureBackdropCanvas() {
+    if (!backdropCanvas) {
+      backdropCanvas = document.createElement('canvas');
+      backdropCanvas.width = 512;
+      backdropCanvas.height = 270;
+    }
+    return backdropCanvas;
+  }
+
+  function setBackdrop(pref) {
+    if (disposed) return;
+    const next = normalizeBackdrop(pref);
+    const serial = ++backdropSerial;
+    hasRenderedFrame = false;
+    if (isDefaultBackdrop(next)) {
+      backdropReady = false;
+      return;
+    }
+    const surface = ensureBackdropCanvas();
+    const bctx = surface.getContext('2d');
+    if (!bctx) return;
+    if (next.kind === 'preset') {
+      paintPresetBackdrop(next.presetId, bctx, surface.width, surface.height);
+      backdropReady = true;
+      return;
+    }
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      if (disposed || serial !== backdropSerial) return;
+      backdropReady = drawCoverImage(bctx, img, surface.width, surface.height);
+      hasRenderedFrame = false;
+    };
+    img.onerror = () => {
+      if (disposed || serial !== backdropSerial) return;
+      backdropReady = false;
+      hasRenderedFrame = false;
+    };
+    img.src = next.dataUrl;
   }
 
   function spawnFood(x, y, count = 5) {
@@ -289,14 +335,26 @@ export function createView2D({
   // ---------------------------------------------------------------- 绘制
   function drawBackground(t) {
     const motionScale = reduceMotion ? 0.18 : 1;
-    const bg = ctx.createLinearGradient(0, 0, 0, H);
     const nightK = nightMix;
     const mix = (a, b) => `rgb(${Math.round(a[0] + (b[0] - a[0]) * nightK)},${Math.round(a[1] + (b[1] - a[1]) * nightK)},${Math.round(a[2] + (b[2] - a[2]) * nightK)})`;
-    bg.addColorStop(0, mix([194, 225, 211], [17, 36, 43]));
-    bg.addColorStop(0.55, mix([153, 197, 184], [14, 32, 38]));
-    bg.addColorStop(1, mix([112, 164, 148], [10, 26, 31]));
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, H);
+    if (backdropReady && backdropCanvas) {
+      drawCoverImage(ctx, backdropCanvas, W, H);
+      if (nightK < 0.99) {
+        ctx.fillStyle = `rgba(176, 220, 214, ${0.14 * (1 - nightK)})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+      if (nightK > 0.005) {
+        ctx.fillStyle = `rgba(11, 27, 34, ${nightK * 0.56})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+    } else {
+      const bg = ctx.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, mix([194, 225, 211], [17, 36, 43]));
+      bg.addColorStop(0.55, mix([153, 197, 184], [14, 32, 38]));
+      bg.addColorStop(1, mix([112, 164, 148], [10, 26, 31]));
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+    }
 
     // Soft daylight bands keep the water clear without a glossy beam effect.
     for (let i = 0; i < 3; i += 1) {
@@ -902,11 +960,12 @@ export function createView2D({
     start();
   }, { signal: listenerController.signal });
 
+  if (backdrop) setBackdrop(backdrop);
   resize();
   start();
 
   return {
-    setState, setNight, resize, feedRandom, spawnFood, captureFrame,
+    setState, setNight, setBackdrop, resize, feedRandom, spawnFood, captureFrame,
     get captureReady() { return !disposed && !contextLost && hasRenderedFrame && canvas.width === frameWidth && canvas.height === frameHeight; },
     get lightingMix() { return nightMix; },
     setQualityPolicy,
@@ -917,6 +976,9 @@ export function createView2D({
     dispose() {
       if (disposed) return;
       disposed = true;
+      backdropSerial += 1;
+      backdropReady = false;
+      if (backdropCanvas) { backdropCanvas.width = 0; backdropCanvas.height = 0; backdropCanvas = null; }
       stop();
       listenerController.abort();
       renderPolicy.setActivity({ visible: false });

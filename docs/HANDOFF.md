@@ -1,5 +1,21 @@
 # MoFish 交接
 
+## 2026-11-19 精致像素鱼回归、鱼缸背景替换与本地存档点（已本机预览，未部署、未发版）
+
+按用户在本地预览 `50f1d52` 后的反馈，在 `codex/v0.2-review-hardening` 上完成 3D 观赏鱼像素风回归与精致升级、鱼缸后背板背景替换（内置 5 款候选 + 本机图片上传），并在 [AGENTS.md](../AGENTS.md) 顶部固化非技术、用户视角的日常沟通规则。用户已在本地网页预览确认当前效果并要求收尾存档与清理（本轮仅提交本地开发分支存档点，未推送、未部署、未合并 `main`、未打标签或发版）。
+
+- **精致像素/体素（Voxel）观赏鱼回归与升级**（[web/aquarium/fish.js](../web/aquarium/fish.js)、[web/aquarium/view3d.js](../web/aquarium/view3d.js)）：
+  - 恢复清晰的方块像素轮廓（`VOXEL = 0.045`、`meshVoxels`），将像素网格调整为更醒目的颗粒度（高画质 14–28 列、5–19 行），并将 3D 鱼体视觉比例提升至 `1.58`，鱼苗期同样清晰耐看；
+  - 尾柄实体（`tailBodyVoxels`，完整厚度与不透明材质）与轻薄半透明像素鳍尾（`finVoxels` / `tailFinVoxels`，`0.56×` 厚度、`opacity: 0.9`）分离并同轴摆动，消除尾柄断层与半透明穿帮；
+  - 提高体侧与花纹（条纹、双宽带、波点、鞍斑、尾渐变）饱和度与明暗对比，配备按实际最外侧体素着色的 2×2 深色瞳孔 + 白色高光点 + 柔粉颊色点缀，长须鱼种细须收拢于下颌。
+- **鱼缸后背板背景替换（内置 5 款 + 本机图片上传）**（新增 [web/aquarium/backdrop.js](../web/aquarium/backdrop.js)，接入 [web/aquarium/scene.js](../web/aquarium/scene.js)、[web/aquarium/view3d.js](../web/aquarium/view3d.js)、[web/view2d.js](../web/view2d.js)、[web/index.html](../web/index.html)、[web/style.css](../web/style.css)、[web/app.js](../web/app.js)）：
+  - 内置 5 款手绘程序化候选背景：`default`（清浅水色，复用 `paintTankBackdrop`）、`mist`（远山雾岚）、`dawn`（晨曦暖光）、`deep`（静谧深海）、`paper`（素雅宣纸）；
+  - 支持本机上传 PNG/JPG/WebP/GIF 图片（`<= 12MB`），在浏览器内按鱼缸背板比例居中 `cover` 裁切并压缩为本机 Data URL，单独持久化于 `localStorage['mofish.backdrop']`（不进 `mofish.v1` 存档、不触发云上传、不影响 Three.js 延迟加载）；
+  - 3D 端复用同一张 `512×270` `CanvasTexture`（零额外 WebGL 纹理分配），2D 端同步支持并兼容留影拍照与月光冷色调过渡；
+  - 提供「更多 → 鱼缸背景」（`#backdrop-button`）与布景面板「换背景」（`#decor-backdrop-button`）双入口、一键「恢复默认水色」（`#backdrop-clear`）及只读探针 `window.__mofish.backdrop`。
+- **协作约定更新**（[AGENTS.md](../AGENTS.md)）：补充非技术、用户视角的日常沟通规则，聊天中不主动堆砌代码文件路径或窄领域开发术语，技术明细继续沉淀在交接文档中。
+- **验证与清理**：新增单元测试 [tests/backdrop.test.js](../tests/backdrop.test.js)，常规单元与 SQL 测试 **301/301** 通过；更新 [tests/e2e/gallery-regression.mjs](../tests/e2e/gallery-regression.mjs)，真实浏览器体验专项 **82/82** 通过（含像素鱼与远山/深海背景截图目视复核，切换背景与上传图片前后 WebGL 纹理数恒为 `4→4`）；完整假后端浏览器端到端回归 **268/268** 通过。已关闭全部本地预览服务与测试浏览器，清理临时测试目录，恢复干净游客打包 `dist/`，`.local/` 维持精简状态（387 MB，仅留可复用测试浏览器、本地工具链与升级基线）。线上 C 入口仍为 10 月 23 日历史版本；真机触控、Safari、真实听感/温电与邮箱送达仍待后续人工验收。
+
 ## 2026-11-19 视觉/交互/水声升级与本地存档点（未部署、未发版）
 
 按用户要求在 `codex/v0.2-review-hardening` 上继续推进审美、3D 水下造型、界面交互与水声优化，完成本地瘦身清理并提交开发分支本地存档点（未推送、未部署、未合并 main、未打标签或发版）。

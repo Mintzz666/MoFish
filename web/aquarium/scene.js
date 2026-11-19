@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { createGlassTank, GLASS_THICKNESS } from './glass.js';
 import { SCENE_PALETTES, SAND_COLORS, paintTankBackdrop, sandShadeAt } from './scene-palette.js';
+import { drawCoverImage, normalizeBackdrop, paintPresetBackdrop } from './backdrop.js';
 import { copyCanvasFrame } from '../capture-frame.js';
 
 export const TANK = Object.freeze({
@@ -60,14 +61,15 @@ function makePalette({ colors, ...lighting }) {
 const DAY = makePalette(SCENE_PALETTES.day);
 const NIGHT = makePalette(SCENE_PALETTES.night);
 
-function backdropTexture() {
+function createBackdropSurface() {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  paintTankBackdrop(canvas.getContext('2d'), canvas.width, canvas.height);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  canvas.width = 512;
+  canvas.height = 270;
+  const ctx = canvas.getContext('2d');
+  paintTankBackdrop(ctx, canvas.width, canvas.height);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return { canvas, ctx, texture };
 }
 
 function blobShadowTexture() {
@@ -302,8 +304,9 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   const tankGroup = new THREE.Group();
   scene.add(tankGroup);
 
+  const backdropSurface = createBackdropSurface();
   const wallMat = new THREE.MeshBasicMaterial({
-    map: backdropTexture(),
+    map: backdropSurface.texture,
     color: DAY.wall,
     toneMapped: false,
     side: THREE.DoubleSide
@@ -446,6 +449,34 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     rippleCursor = (rippleCursor + 1) % 8;
   }
   let disposed = false;
+  let backdropSerial = 0;
+
+  function setBackdrop(pref) {
+    if (disposed) return;
+    const next = normalizeBackdrop(pref);
+    const serial = ++backdropSerial;
+    const { canvas: wallCanvas, ctx: wallCtx, texture: wallTexture } = backdropSurface;
+    if (!wallCtx) return;
+    if (next.kind === 'preset') {
+      paintPresetBackdrop(next.presetId, wallCtx, wallCanvas.width, wallCanvas.height);
+      wallTexture.needsUpdate = true;
+      return;
+    }
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      if (disposed || serial !== backdropSerial) return;
+      if (drawCoverImage(wallCtx, img, wallCanvas.width, wallCanvas.height)) {
+        wallTexture.needsUpdate = true;
+      }
+    };
+    img.onerror = () => {
+      if (disposed || serial !== backdropSerial) return;
+      paintPresetBackdrop('default', wallCtx, wallCanvas.width, wallCanvas.height);
+      wallTexture.needsUpdate = true;
+    };
+    img.src = next.dataUrl;
+  }
 
   function applyCamera() {
     const yaw = cameraState.yaw;
@@ -615,7 +646,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     renderer, scene, camera, tankGroup, sand, glass, water, caustics,
     blobMaterial: blobMat, shadowTexture: shadowTex,
     settings, cameraState,
-    orbit, zoom, resetCamera, resize, update, captureFrame, setNight, setEffectsLevel, dispose, addRipple,
+    orbit, zoom, resetCamera, resize, update, captureFrame, setNight, setBackdrop, setEffectsLevel, dispose, addRipple,
     get elapsed() { return elapsed; },
     get night() { return night; },
     get effectsLevel() { return currentEffectsLevel; }

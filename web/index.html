@@ -18,6 +18,7 @@
     <details class="settings-menu" id="more-settings">
       <summary class="ghost-button" id="more-button">更多<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m8 10 4 4 4-4"/></svg></summary>
       <div class="settings-panel" aria-label="更多设置">
+        <button type="button" class="ghost-button" id="backdrop-button">鱼缸背景</button>
         <button type="button" class="ghost-button" id="storage-button">存档与恢复</button>
         <label class="quality-pick" for="quality"><span>画质</span><select id="quality"><option value="auto">自动省电</option><option value="low">省电</option><option value="high">精致</option></select></label>
         <button type="button" class="ghost-button" id="toggle-2d" aria-pressed="false" title="切换到 2D；2D 暂不支持布景" aria-label="切换渲染模式">2D 模式</button>
@@ -134,7 +135,7 @@
     </div>
 
     <div class="panel" id="decor-panel" aria-live="polite">
-      <div class="editor-heading"><p class="eyebrow">水底布景</p><button type="button" class="ghost-button small" id="decor-undo" data-action="undo">撤销</button></div>
+      <div class="editor-heading"><p class="eyebrow">水底布景</p><div class="editor-heading-actions"><button type="button" class="ghost-button small" id="decor-backdrop-button">换背景</button><button type="button" class="ghost-button small" id="decor-undo" data-action="undo">撤销</button></div></div>
       <label class="decor-picker-label" for="decor-picker">选择一件造景<select id="decor-picker"><option value="">点选鱼缸内物件，或从这里选择</option></select></label>
       <div class="panel-head">
         <h2 id="decor-title">摆一摆，让水底更自然。</h2>
@@ -199,6 +200,27 @@
   <p id="guide-description">看看不同的轮廓与游姿。插图展示成年模样，每条小鱼的颜色和花纹都会有所不同。</p>
   <p class="note">随意翻一翻，慢慢认识水里的小伙伴。</p>
   <div class="guide-grid" id="guide-grid"></div>
+</dialog>
+
+<dialog class="gallery-dialog backdrop-dialog" id="backdrop-dialog" aria-labelledby="backdrop-title" aria-describedby="backdrop-description">
+  <button type="button" class="close" id="backdrop-close" aria-label="关闭鱼缸背景设置"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  <p class="eyebrow">鱼缸背景</p>
+  <h2 id="backdrop-title">给鱼缸后面，换一张风景。</h2>
+  <p id="backdrop-description">可以挑一款自带的柔和背景，也可以上传自己的照片贴在鱼缸后面。背景只存在这台设备的浏览器里，不会上传。</p>
+  <div class="backdrop-grid" id="backdrop-presets" role="group" aria-label="内置鱼缸背景"></div>
+  <div class="backdrop-custom" id="backdrop-custom-card" hidden>
+    <img class="backdrop-custom-thumb" id="backdrop-custom-thumb" alt="当前自定义背景预览">
+    <div class="backdrop-custom-meta">
+      <b id="backdrop-custom-name">自定义图片</b>
+      <p class="note" id="backdrop-custom-note">已贴在鱼缸后玻璃上，只在当前设备保留。</p>
+    </div>
+  </div>
+  <div class="backdrop-actions">
+    <button type="button" class="solid" id="backdrop-upload">上传自己的图片</button>
+    <input type="file" id="backdrop-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+    <button type="button" class="outline" id="backdrop-clear" hidden>恢复默认水色</button>
+  </div>
+  <p class="note" id="backdrop-status" role="status" aria-live="polite"></p>
 </dialog>
 
 <dialog id="fish-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">认识这位小伙伴</p><h2 id="fish-title"></h2><p id="fish-info"></p><label for="fish-name">给它一个名字</label><input id="fish-name" maxlength="16" autocomplete="off"><button class="solid" id="rename">保存名字</button></dialog>
