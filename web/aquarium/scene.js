@@ -5,6 +5,8 @@
 // 高画质开启阴影贴图与焦散，低画质关闭阴影、降低像素比与粒子数量。
 import * as THREE from 'three';
 import { createGlassTank, GLASS_THICKNESS } from './glass.js';
+import { SCENE_PALETTES, SAND_COLORS, paintTankBackdrop, sandShadeAt } from './scene-palette.js';
+import { copyCanvasFrame } from '../capture-frame.js';
 
 export const TANK = Object.freeze({
   width: 4.84,
@@ -51,37 +53,18 @@ export const QUALITY = {
   }
 };
 
-const DAY = {
-  bg: new THREE.Color('#ecf2e9'),
-  fog: new THREE.Color('#d3e9df'),
-  water: new THREE.Color('#a2e2d1'),
-  key: new THREE.Color('#fff8ea'),
-  fill: new THREE.Color('#cdeee2'),
-  hemiSky: new THREE.Color('#f2fbf6'),
-  hemiGround: new THREE.Color('#c8b48f'),
-  exposure: 1.14
-};
+function makePalette({ colors, ...lighting }) {
+  return { ...lighting, ...Object.fromEntries(Object.entries(colors)
+    .map(([name, color]) => [name, new THREE.Color(color)])) };
+}
+const DAY = makePalette(SCENE_PALETTES.day);
+const NIGHT = makePalette(SCENE_PALETTES.night);
 
-const NIGHT = {
-  bg: new THREE.Color('#172c33'),
-  fog: new THREE.Color('#122730'),
-  water: new THREE.Color('#2f5860'),
-  key: new THREE.Color('#9fc6d8'),
-  fill: new THREE.Color('#3f7a86'),
-  hemiSky: new THREE.Color('#2b4a55'),
-  hemiGround: new THREE.Color('#16262b'),
-  exposure: 0.9
-};
-
-function gradientTexture(colors) {
+function backdropTexture() {
   const canvas = document.createElement('canvas');
-  canvas.width = 2;
+  canvas.width = 256;
   canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  colors.forEach(([stop, color]) => grad.addColorStop(stop, color));
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 2, 256);
+  paintTankBackdrop(canvas.getContext('2d'), canvas.width, canvas.height);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -172,11 +155,11 @@ const CAUSTIC_FRAG = `
   void main() {
     vec2 uv = vWorld.xz;
     float t = uTime;
-    float a = sin(uv.x * 7.2 + t * 0.6) * sin(uv.y * 6.4 - t * 0.5);
-    float b = sin((uv.x + uv.y) * 4.6 - t * 0.38) * sin((uv.x - uv.y) * 5.3 + t * 0.32);
-    float c = smoothstep(0.35, 1.0, a) * 0.6 + smoothstep(0.4, 1.0, b) * 0.4;
+    float a = sin(uv.x * 6.8 + t * 0.65) * sin(uv.y * 6.0 - t * 0.52);
+    float b = sin((uv.x + uv.y) * 4.4 - t * 0.42) * sin((uv.x - uv.y) * 5.1 + t * 0.34);
+    float c = smoothstep(0.28, 1.0, a) * 0.6 + smoothstep(0.34, 1.0, b) * 0.4;
     float fade = smoothstep(0.0, 0.55, uv.y + 0.9);
-    float alpha = c * 0.05 * (1.0 - uNight * 0.5) * (0.6 + fade * 0.5);
+    float alpha = c * 0.115 * (1.0 - uNight * 0.45) * (0.6 + fade * 0.5);
     gl_FragColor = vec4(uColor, alpha);
   }
 `;
@@ -192,8 +175,9 @@ const SHAFT_FRAG = `
     float x = abs(vUv.x - 0.5 + sway);
     float horizontal = smoothstep(0.5, 0.02, x);
     float vertical = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.55, vUv.y);
-    float alpha = horizontal * vertical * 0.055 * (1.0 - uNight * 0.55);
-    gl_FragColor = vec4(vec3(1.0, 0.98, 0.9), alpha);
+    float alpha = horizontal * vertical * 0.085 * (1.0 - uNight * 0.48);
+    vec3 tint = mix(vec3(1.0, 0.98, 0.90), vec3(0.72, 0.88, 0.98), uNight);
+    gl_FragColor = vec4(tint, alpha);
   }
 `;
 
@@ -237,7 +221,7 @@ function makeCausticMaterial() {
     uniforms: {
       uTime: { value: 0 },
       uNight: { value: 0 },
-      uColor: { value: new THREE.Color('#eaf7d8') }
+      uColor: { value: DAY.caustic.clone() }
     }
   });
 }
@@ -283,16 +267,16 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
 
   const scene = new THREE.Scene();
   scene.background = DAY.bg.clone();
-  scene.fog = new THREE.FogExp2(DAY.fog.getHex(), 0.075);
+  scene.fog = new THREE.FogExp2(DAY.fog.getHex(), 0.046);
 
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80);
   camera.position.set(0, 1.5, 5.1);
 
   // ---------------------------------------------------------------- 灯光
-  const hemi = new THREE.HemisphereLight(DAY.hemiSky.getHex(), DAY.hemiGround.getHex(), 1.15);
+  const hemi = new THREE.HemisphereLight(DAY.hemiSky.getHex(), DAY.hemiGround.getHex(), DAY.hemiIntensity);
   scene.add(hemi);
 
-  const key = new THREE.DirectionalLight(DAY.key.getHex(), 2.15);
+  const key = new THREE.DirectionalLight(DAY.key.getHex(), DAY.keyIntensity);
   key.position.set(1.4, 6.2, 3.4);
   key.castShadow = currentEffectsLevel > 0;
   key.shadow.mapSize.set(currentEffectsLevel === 2 ? 2048 : 1024, currentEffectsLevel === 2 ? 2048 : 1024);
@@ -306,11 +290,11 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   key.shadow.radius = 2;
   scene.add(key);
 
-  const fill = new THREE.DirectionalLight(DAY.fill.getHex(), 0.45);
+  const fill = new THREE.DirectionalLight(DAY.fill.getHex(), DAY.fillIntensity);
   fill.position.set(-3.2, 2.4, 2.0);
   scene.add(fill);
 
-  const rim = new THREE.PointLight(DAY.key.getHex(), 2.0, 9, 2);
+  const rim = new THREE.PointLight(DAY.key.getHex(), DAY.rimIntensity, 9, 2);
   rim.position.set(0, 2.6, -0.8);
   scene.add(rim);
 
@@ -319,16 +303,11 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   scene.add(tankGroup);
 
   const wallMat = new THREE.MeshBasicMaterial({
-    map: gradientTexture([
-      [0, '#d4e9dd'],
-      [0.35, '#9acdbb'],
-      [0.75, '#72ac9d'],
-      [1, '#508b80']
-    ]),
+    map: backdropTexture(),
+    color: DAY.wall,
     toneMapped: false,
     side: THREE.DoubleSide
   });
-  const wallBaseColor = wallMat.color.clone();
   const backWall = new THREE.Mesh(new THREE.PlaneGeometry(TANK.width, TANK.height), wallMat);
   backWall.position.set(0, TANK.height / 2, -TANK.depth / 2 - GLASS_THICKNESS - 0.015);
   tankGroup.add(backWall);
@@ -338,20 +317,21 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   sandGeo.rotateX(-Math.PI / 2);
   const sandPos = sandGeo.getAttribute('position');
   const sandColors = [];
-  const cSand = new THREE.Color('#e6d6b4');
-  const cSandDeep = new THREE.Color('#b8aa88');
+  const cSand = new THREE.Color(SAND_COLORS.light);
+  const cSandDeep = new THREE.Color(SAND_COLORS.shade);
+  const sandColor = new THREE.Color();
   for (let i = 0; i < sandPos.count; i += 1) {
     const x = sandPos.getX(i);
     const z = sandPos.getZ(i);
     sandPos.setY(i, sandHeightAt(x, z) - TANK.sandY);
-    const shade = clamp01(0.5 + Math.sin(x * 0.8) * 0.2 - z * 0.12);
-    const color = cSand.clone().lerp(cSandDeep, shade * 0.55);
-    sandColors.push(color.r, color.g, color.b);
+    const shade = sandShadeAt(x / TANK.width + 0.5, z / TANK.depth + 0.5);
+    sandColor.copy(cSand).lerp(cSandDeep, shade);
+    sandColors.push(sandColor.r, sandColor.g, sandColor.b);
   }
   sandGeo.setAttribute('color', new THREE.Float32BufferAttribute(sandColors, 3));
   sandGeo.computeVertexNormals();
   const sand = new THREE.Mesh(sandGeo, new THREE.MeshStandardMaterial({
-    vertexColors: true, roughness: 0.96, metalness: 0
+    color: DAY.sand, vertexColors: true, roughness: 0.96, metalness: 0
   }));
   sand.receiveShadow = currentEffectsLevel > 0;
   sand.position.set(0, TANK.sandY, 0);
@@ -365,14 +345,16 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
     const count = settings.caustics ? 46 : 22;
     const geo = new THREE.DodecahedronGeometry(0.028, 0);
-    const mat = new THREE.MeshStandardMaterial({ color: '#b9ad90', roughness: 0.95, metalness: 0, flatShading: true, vertexColors: false });
+    const mat = new THREE.MeshStandardMaterial({ color: DAY.pebbles, roughness: 0.95, metalness: 0, flatShading: true, vertexColors: false });
     pebbles = new THREE.InstancedMesh(geo, mat, count);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < count; i += 1) {
-      dummy.position.set((rnd() - 0.5) * TANK.width * 0.92, 0.03, (rnd() - 0.5) * TANK.depth * 0.9);
+      const px = (rnd() - 0.5) * TANK.width * 0.92;
+      const pz = (rnd() - 0.5) * TANK.depth * 0.9;
+      dummy.position.set(px, sandHeightAt(px, pz) + 0.006, pz);
       dummy.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
       const s2 = 0.5 + rnd() * 1.2;
-      dummy.scale.set(s2, s2 * (0.5 + rnd() * 0.4), s2);
+      dummy.scale.set(s2, s2 * (0.45 + rnd() * 0.35), s2);
       dummy.updateMatrix();
       pebbles.setMatrixAt(i, dummy.matrix);
     }
@@ -441,7 +423,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   moteGeo.setAttribute('position', new THREE.Float32BufferAttribute(motePositions, 3));
   moteGeo.setDrawRange(0, activeMoteCount);
   const moteMat = new THREE.PointsMaterial({
-    color: '#eef7e6', size: 0.016, transparent: true, opacity: 0.5,
+    color: DAY.mote, size: 0.016, transparent: true, opacity: 0.5,
     depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true
   });
   const motes = new THREE.Points(moteGeo, moteMat);
@@ -501,7 +483,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     // Fit the nearest front rim, rather than a plane through the tank centre.
     // Otherwise portrait screens clip both glass corners despite fitting fish.
     fitScale = tankFitScale(camera.aspect);
-    scene.fog.density = 0.075 / fitScale;
+    scene.fog.density = 0.046 / fitScale;
     applyCamera();
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
@@ -542,23 +524,27 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     scene.fog.color.copy(from.fog).lerp(to.fog, value);
     hemi.color.copy(from.hemiSky).lerp(to.hemiSky, value);
     hemi.groundColor.copy(from.hemiGround).lerp(to.hemiGround, value);
-    hemi.intensity = 1.15 - value * 0.76;
+    hemi.intensity = THREE.MathUtils.lerp(from.hemiIntensity, to.hemiIntensity, value);
     key.color.copy(from.key).lerp(to.key, value);
-    key.intensity = 2.15 - value * 1.48;
+    key.intensity = THREE.MathUtils.lerp(from.keyIntensity, to.keyIntensity, value);
     fill.color.copy(from.fill).lerp(to.fill, value);
-    fill.intensity = 0.45 - value * 0.2;
+    fill.intensity = THREE.MathUtils.lerp(from.fillIntensity, to.fillIntensity, value);
     rim.color.copy(from.key).lerp(to.key, value);
-    rim.intensity = 2.0 - value * 1.5;
-    renderer.toneMappingExposure = from.exposure + (to.exposure - from.exposure) * value;
-    tankGroup.traverse((obj) => {
-      if (obj.material && obj.material.uniforms) {
-        if (obj.material.uniforms.uNight) obj.material.uniforms.uNight.value = value;
-        if (obj.material.uniforms.uColor && obj.material === waterMat) {
-          obj.material.uniforms.uColor.value.copy(DAY.water).lerp(NIGHT.water, value);
-        }
-      }
-    });
-    wallMat.color.copy(wallBaseColor).lerp(new THREE.Color('#7d9a9a'), value * 0.55);
+    rim.intensity = THREE.MathUtils.lerp(from.rimIntensity, to.rimIntensity, value);
+    renderer.toneMappingExposure = THREE.MathUtils.lerp(from.exposure, to.exposure, value);
+    // Reuse preallocated scene colours/uniforms: no canvas redraw, texture
+    // upload or vertex-buffer update. Glass retains its existing lifecycle.
+    waterMat.uniforms.uNight.value = value;
+    waterMat.uniforms.uColor.value.copy(from.water).lerp(to.water, value);
+    waterMat.uniforms.uKeyColor.value.copy(from.key).lerp(to.key, value);
+    caustics.material.uniforms.uNight.value = value;
+    caustics.material.uniforms.uColor.value.copy(from.caustic).lerp(to.caustic, value);
+    for (const mat of shaftMats) mat.uniforms.uNight.value = value;
+    wallMat.color.copy(from.wall).lerp(to.wall, value);
+    sand.material.color.copy(from.sand).lerp(to.sand, value);
+    pebbles.material.color.copy(from.pebbles).lerp(to.pebbles, value);
+    moteMat.color.copy(from.mote).lerp(to.mote, value);
+    moteMat.opacity = 0.5 - value * 0.14;
     glassTank.setNight(value);
   }
   applyNight(0);
@@ -589,6 +575,22 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     renderer.render(scene, camera);
   }
 
+  // Re-render existing transforms/uniforms only. Copy in this same call stack:
+  // preserveDrawingBuffer stays false and no update/time/physics step runs here.
+  function captureFrame() {
+    if (disposed) throw new Error('鱼缸画面已关闭，请重新打开后再拍。');
+    if (canvas.width < 1 || canvas.height < 1) throw new Error('鱼缸画面尚未准备好，请稍后再拍。');
+    try {
+      const context = renderer.getContext();
+      if (!context || context.isContextLost()) throw new Error('3D 画面已中断，请恢复画面后再拍。');
+      renderer.render(scene, camera);
+      if (context.isContextLost()) throw new Error('3D 画面已中断，请恢复画面后再拍。');
+      return copyCanvasFrame(canvas);
+    } catch (cause) {
+      throw new Error('当前 3D 画面无法拍照，请稍后重试。', { cause });
+    }
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -613,12 +615,11 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     renderer, scene, camera, tankGroup, sand, glass, water, caustics,
     blobMaterial: blobMat, shadowTexture: shadowTex,
     settings, cameraState,
-    orbit, zoom, resetCamera, resize, update, setNight, setEffectsLevel, dispose, addRipple,
+    orbit, zoom, resetCamera, resize, update, captureFrame, setNight, setEffectsLevel, dispose, addRipple,
     get elapsed() { return elapsed; },
     get night() { return night; },
     get effectsLevel() { return currentEffectsLevel; }
   };
 }
 
-function clamp01(v) { return Math.min(1, Math.max(0, v)); }
 function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }

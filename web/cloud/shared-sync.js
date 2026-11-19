@@ -106,24 +106,32 @@ export function createSharedSyncEngine({api,store,getState,setState,onStatus=()=
   return job;
  }
  function watch(gen){
-  if(gen!==generation||!active)return;
+  if(gen!==generation||!active||watchdog!==null)return;
   watchdog=setTimeoutFn(async()=>{
    watchdog=null;if(gen!==generation||!active)return;
-   if(isOnline()&&!(typeof document!=='undefined'&&document.hidden)){
-    const probe=await api.probe(id);if(gen!==generation)return;
-    if(!probe.ok&&['forbidden','not_authenticated'].includes(probe.code)){await revoke();return;}
-    if(probe.ok&&(probe.data.role!==role||Number(probe.data.revision)!==revision))syncNow({reason:'watchdog',settle:false});
-   }
-   watch(gen);
+   try{
+    if(isOnline()&&!(typeof document!=='undefined'&&document.hidden)){
+     const probe=await api.probe(id);if(gen!==generation)return;
+     if(!probe.ok&&['forbidden','not_authenticated'].includes(probe.code)){await revoke();return;}
+     if(probe.ok&&(probe.data.role!==role||Number(probe.data.revision)!==revision))syncNow({reason:'watchdog',settle:false});
+     else if(probe.ok&&!subscriptionBound)await bindRealtime(gen);
+    }
+   }catch{
+    if(gen===generation&&active){persistLocal();emit(STATUS.ERROR,'权限检查暂时中断，改动仍在本机，稍后自动重试。');}
+   }finally{watch(gen);}
   },pollMs);
  }
  async function bindRealtime(gen){
   if(subscriptionBound||gen!==generation||!active||!isOnline())return;
-  subscriptionBound=true;
-  await api.subscribe(id,()=>{if(gen===generation&&active&&!conflict)syncNow({reason:'realtime',settle:false});},state=>{
-   if(gen===generation&&active){onStatus({...snapshot(),realtime:state});if(state==='READY'&&!conflict)syncNow({reason:'realtime-ready',settle:false});}
-  });
-  if(gen===generation&&watchdog===null)watch(gen);
+  // Permission checks must not depend on a successful WebSocket handshake.
+  watch(gen);subscriptionBound=true;
+  try{
+   await api.subscribe(id,()=>{if(gen===generation&&active&&!conflict)syncNow({reason:'realtime',settle:false});},state=>{
+    if(gen===generation&&active){onStatus({...snapshot(),realtime:state});if(state==='READY'&&!conflict)syncNow({reason:'realtime-ready',settle:false});}
+   });
+  }catch{
+   if(gen===generation&&active){subscriptionBound=false;onStatus({...snapshot(),realtime:'CHANNEL_ERROR'});}
+  }
  }
  async function start(nextSession,aquariumId){
   const stopping=stop();const gen=generation;await stopping;if(gen!==generation)return {ok:false,skipped:'stale'};
@@ -141,7 +149,12 @@ export function createSharedSyncEngine({api,store,getState,setState,onStatus=()=
   }
   const res=await api.get(id);if(gen!==generation)return {ok:false,skipped:'stale'};
   if(!res.ok){if(shadow&&res.code==='network_error'){emit(STATUS.OFFLINE,res.error);watch(gen);return {ok:true,offline:true};}if(!shadow)emit(STATUS.ERROR,res.error);return failed(res,gen);}
-  if(paused&&queue.length){role=res.data.role;revision=Number(res.data.revision);raiseConflict(res.data.state_json);}else adopt(res.data);
+  if(paused&&(queue.length||feeds.length)){role=res.data.role;revision=Number(res.data.revision);raiseConflict(res.data.state_json);}
+  else if(queue.length){
+   // A queued operation may already have committed before its response was lost.
+   // Retry its original UUID before comparing its `before` fields to the server.
+   role=res.data.role;
+  }else adopt(res.data);
   if(!conflict)await syncNow({reason:'open'});
   if(gen!==generation)return {ok:false,skipped:'stale'};
   await bindRealtime(gen);
@@ -156,7 +169,12 @@ export function createSharedSyncEngine({api,store,getState,setState,onStatus=()=
  async function resolveConflict(choice){
   if(!conflict)return {ok:true};if(choice==='later')return {ok:true,skipped:'later'};
   const gen=generation,fresh=await api.get(id);if(gen!==generation)return {ok:false,skipped:'stale'};if(!fresh.ok)return failed(fresh,gen);
-  store.writeBackup(uid(),id,getState());
+  if(choice!=='cloud'&&(choice!=='local'||!canEdit()))return {ok:false};
+  const backup=(state,stamp)=>{
+   try{if(store.writeBackup(uid(),id,state,stamp))return true;}catch{ /* Keep the conflict intact if local storage rejects a backup. */ }
+   emit(STATUS.CONFLICT,'备份暂时无法保存，请先导出需要保留的存档，再重试处理冲突。');return false;
+  };
+  if(!backup(getState()))return {ok:false,code:'backup_failed'};
   if(choice==='cloud'){
    queue=[];feeds=[];paused=false;conflict=null;adopt(fresh.data);emit(STATUS.SYNCED);return {ok:true};
   }
@@ -164,7 +182,7 @@ export function createSharedSyncEngine({api,store,getState,setState,onStatus=()=
   // Reapply only this device's intended fields. Never replace unrelated remote changes.
   const projected=applySharedOperations(validate(fresh.data.state_json),queue.flatMap(q=>q.ops),{strict:false});
   if(!projected.ok){onNotice('物件身份发生冲突，请采用云端并从备份恢复需要的内容。');return {ok:false};}
-  store.writeBackup(uid(),id,validate(fresh.data.state_json),Date.now()+1);
+  if(!backup(validate(fresh.data.state_json),Date.now()+1))return {ok:false,code:'backup_failed'};
   const ops=diffSharedState(validate(fresh.data.state_json),projected.state);
   queue=ops.length?[{id:crypto.randomUUID(),ops}]:[];conflict=null;paused=false;base=validate(fresh.data.state_json);revision=Number(fresh.data.revision);setState(validate(projected.state));shadow=cloneState(getState());persistLocal();
   onNotice('保留了你的目标物件改动，其余伙伴的新内容也会留下。');return syncNow({reason:'resolve'});

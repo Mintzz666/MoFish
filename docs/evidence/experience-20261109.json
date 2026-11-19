@@ -1,0 +1,204 @@
+{
+  "schema": "mofish-experience-redesign-v1",
+  "date": "2026-11-09",
+  "completedAt": "2026-11-09T05:13:54.341Z",
+  "status": "local-verified-not-deployed",
+  "version": "0.2.0",
+  "saveSchema": 2,
+  "branch": "codex/v0.2-review-hardening",
+  "baseCommit": "2a8c59939f38350900e2b20e3ae6096db6a06fe8",
+  "uncommitted": true,
+  "designPrinciple": "Simple, intuitive, user-facing. Fish first; contextual information/tools; low-frequency settings recede.",
+  "implementation": [
+    "whole-interface-gallery-layout",
+    "contextual-inspector-and-aquascaping-tools",
+    "temporary-quiet-observation",
+    "local-png-capture-preview-retake-download",
+    "nine-differentiated-catalog-illustrations-and-read-only-guide",
+    "actual-camera-reset",
+    "editor-wide-undo-after-deselect-or-cancel"
+  ],
+  "strict": {
+    "total": 338,
+    "passed": 338,
+    "failed": 0,
+    "skipped": 0,
+    "log": ".local/redesign-20261109/strict-final-source.log"
+  },
+  "targetedAfterMarkup": {
+    "total": 37,
+    "passed": 37,
+    "failed": 0,
+    "skipped": 0,
+    "log": ".local/redesign-20261109/final-targeted.log"
+  },
+  "gallery": {
+    "total": 72,
+    "passed": 72,
+    "result": ".local/redesign-20261109/mofish-e2e-qNkBr1/result.json",
+    "screenshots": ".local/redesign-20261109/mofish-e2e-qNkBr1/screenshots",
+    "log": ".local/redesign-20261109/gallery-release-check.log"
+  },
+  "fullBrowser": {
+    "total": 268,
+    "passed": 268,
+    "result": ".local/redesign-20261109/mofish-e2e-FRTg8u/result.json",
+    "screenshots": ".local/redesign-20261109/mofish-e2e-FRTg8u/screenshots",
+    "log": ".local/redesign-20261109/full-release-check.log"
+  },
+  "cacheUpgrade": {
+    "total": 40,
+    "passed": 40,
+    "result": ".local/redesign-20261109/cache/version-upgrade-result.json",
+    "cleanup": {
+      "profileRemoved": true,
+      "previewStopped": true,
+      "fakeSupabaseStopped": true,
+      "upgradeDistRetained": true
+    }
+  },
+  "lazyRetry": {
+    "total": 10,
+    "passed": 10,
+    "result": ".local/redesign-20261109/cache/upgrade-lazy-retry-result.json",
+    "cleanup": {
+      "profileRemoved": true,
+      "previewStopped": true,
+      "fakeSupabaseStopped": true,
+      "lazyRetryDistRetained": true
+    }
+  },
+  "currentBuild": {
+    "buildId": "7cfc583522baca68",
+    "version": "0.2.0",
+    "assetCount": 9,
+    "allAssetHashesVerified": true,
+    "guestOnly": true
+  },
+  "previousBaseline": {
+    "buildId": "f950aa6fee91fec7",
+    "sourceFingerprint": "0bebd306f2acb051f43e6f5d9bab54cb9c11e009dbb0ae2163453e314453b4c8",
+    "all23RecordedSourcesMatchedAtTaskStart": true
+  },
+  "sourceFingerprint": "fe46c05d280643639af97888b211a33493521835a3dedc2debc6b1bdc6027ee7",
+  "sourceHashes": {
+    "build.mjs": "587f59b93fd04c59cb80d1a6d68da5c7ad8a1bdf67630bfa5813decddaeb8f14",
+    "tests/account-ui.test.js": "20c064faede174ebc424d05a9cc19644a3b11ffa0c0d8694ad37bbdbff4bcb5d",
+    "tests/app-lifecycle.test.js": "58f9fff51c16e9ee8155e6f79079445212761604baa89726535bc36a67a90409",
+    "tests/asset-build.test.js": "b9eeca2f4cfbff0fedea95e689e17ed3939e385ae0a0bef7b8c071db9ee58ab9",
+    "tests/cloud-sync.test.js": "22b6798b394780b0ba5fc3e98e8675bf71ff81fd3fa2e9809a8d50a1a16f3f6d",
+    "tests/e2e/cloud-e2e.mjs": "cea35380ab49bc8453ebfa8aa88aeaf79f2badf7ffc142c8f4711e7b254df835",
+    "tests/e2e/gallery-regression.mjs": "2dcd4fcb7ef4f9305032114da6b840a72b3f490050f59c9f9f84d62a65a5788e",
+    "tests/e2e/version-upgrade.mjs": "b618aa2dfd91661ae52a4d9d79ffc475d7d89e4198b914ebba9e4ef71348b678",
+    "tests/gallery-ui.test.js": "0381a94b0ed5e91300e29ccab58db608f8c93a4377ae98fdb24b74be335a8a09",
+    "tests/growth-journal.test.js": "6512bc14b749b355148a0ab50810fafe216449b2b5577bf7ca0ea32a4e2fd210",
+    "tests/scene-palette.test.js": "3793842f40f1b433aea0e488a581c09798bcfa1686565f36709cea2a2f7c2a9a",
+    "tests/shared-sync.test.js": "c0d792f994a93222c177a2c16084a1fe3f8a0000ba7d76e124d50f2f4269a952",
+    "tests/update-banner.test.js": "68c004b5a7a918c885337e95de68afce37dd2f3a0044a3818fbd4e7f3a6ef597",
+    "tests/view-capture.test.js": "df9d6e9cab5546115e28b639c69d5023694112e9b930819f03f044d24c0a90e6",
+    "web/app.js": "fed184fd099a14c50602856c1ad6fe00dc71090794c1ef8b97a74db3e1c4a167",
+    "web/aquarium/scene-palette.js": "5fb253056851db25ebb8f9f729adaa0a3e7f095820557133fc6f153faba17a01",
+    "web/aquarium/scene.js": "731a94106519b49be8c8d49f2d369bafb15f40a37e058ebffc4f077475f61951",
+    "web/aquarium/view3d.js": "1c46415b1516567e83320e48deb589fd16c5d71468100b0582437cf9ac02b549",
+    "web/capture-frame.js": "2f158635e4df3f612179186db4531f200384405d1c4706644d15d7b131be884e",
+    "web/cloud/shared-sync.js": "1195775a72cf9f25dcf3d282f5b0d9930479571e12148b0d363e2556642abf8f",
+    "web/cloud/sync.js": "cc48785d3c79c58335993484b9a62048d3149d19aa9fcea7629a6fdfa0e8018a",
+    "web/guest-growth.js": "23590231e178c9c54292296db3e58f0a60b3569a6808626bd56d803c8344628d",
+    "web/index.html": "c4f9840cd3d2acfd029a9b13a5f02b4d6ba6e58ed9ea73b9d5320ff044d4a230",
+    "web/style.css": "d89c915d9015e25029edf152422ecb52d26f675761eb897fb215afe6491678a9",
+    "web/ui/account.js": "56b8c7ea9d2157a618201052f752ba0bf818ee52d35fda9cc9a294f5ad327b6d",
+    "web/ui/fish-art.js": "33e6edd4954a0ad3bca63a1e323b0d496e537f0940871ff8eb212aec932f043c",
+    "web/ui/growth-journal.js": "6678c432766002dae9d64d3d573517163982174da22762a9c9993bbd947f9158",
+    "web/ui/observation.js": "bfd73dd9c4713f92baebf9aac9dce85b0a97b8438088922aaef77b4db801142e",
+    "web/ui/photo.js": "1c891cc1682def22421eb4bfbe793b8b1e5558cd367398830335939e8c5adc9e",
+    "web/view2d.js": "7aff6c35f4e3fcc38197b4163cf796db2cba2dbbfd1665e624b31531213e7d02"
+  },
+  "boundedPhotoResourceCheck": {
+    "resourcesBefore": {
+      "geometries": 49,
+      "textures": 4,
+      "drawCalls": 48,
+      "triangles": 20850
+    },
+    "resourceSample": {
+      "resources": {
+        "geometries": 49,
+        "textures": 4,
+        "drawCalls": 48,
+        "triangles": 20850
+      },
+      "live": 0
+    },
+    "offscreen": {
+      "active": false,
+      "rect": -2117.84375
+    },
+    "photoDownloads": [
+      "mofish-20261109-130047.png"
+    ]
+  },
+  "rendererNote": "3D renderer changed for capture/reset APIs. Old Nov05 915-second soak is historical, not rerun or relabeled as current verification.",
+  "cleanup": {
+    "browserHarnessCleanupCompleted": true,
+    "taskPreviewPorts": [
+      {
+        "port": 50728,
+        "closed": true
+      },
+      {
+        "port": 50727,
+        "closed": true
+      },
+      {
+        "port": 50868,
+        "closed": true
+      },
+      {
+        "port": 50866,
+        "closed": true
+      },
+      {
+        "port": 51900,
+        "closed": true
+      },
+      {
+        "port": 52069,
+        "closed": true
+      }
+    ],
+    "cacheUpgrade": {
+      "profileRemoved": true,
+      "previewStopped": true,
+      "fakeSupabaseStopped": true,
+      "upgradeDistRetained": true
+    },
+    "lazyRetry": {
+      "profileRemoved": true,
+      "previewStopped": true,
+      "fakeSupabaseStopped": true,
+      "lazyRetryDistRetained": true
+    },
+    "temporaryProfilesRemoved": true
+  },
+  "boundaries": {
+    "projectOnly": true,
+    "realUserSavesAccessed": false,
+    "realCloudChecks": false,
+    "cloudResourcesOrMigrationsChanged": false,
+    "newPaidResources": false,
+    "newDependencies": false,
+    "committed": false,
+    "pushed": false,
+    "merged": false,
+    "deployed": false,
+    "taggedOrReleased": false
+  },
+  "pendingManualAcceptance": [
+    "real phone touch",
+    "Safari",
+    "audio listening",
+    "thermal and power",
+    "aesthetic/user acceptance"
+  ],
+  "retainedEvidenceRoot": ".local/redesign-20261109"
+}

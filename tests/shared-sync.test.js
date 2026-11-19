@@ -50,8 +50,7 @@ function createTimers() {
       if (!entry) return false;
       const [handle, fn] = entry;
       pending.delete(handle);
-      fn();
-      return true;
+      return fn() ?? true;
     }
   };
 }
@@ -539,4 +538,118 @@ test('a failed local cache write reports an error and preserves a backup', async
   assert.equal(client.engine.snapshot.status, STATUS.ERROR);
   assert.match(client.statuses.at(-1).message, /缓存/);
   assert.ok(store.listBackups(userId, roomId).some((entry) => entry.state.fish[0].name === '缓存失败仍需保留'));
+});
+
+test('permission watchdog survives a thrown probe and detects revocation on the next tick', async () => {
+  const api = createFakeApi(); api.addRoom('watch-retry');
+  const client = createClient({ api, userId: 'watch-user', roomId: 'watch-retry' });
+  await client.start();
+  api.setProbeHook(() => { throw new Error('transient token lookup failure'); });
+  await assert.doesNotReject(async () => { await client.timers.runNext(); });
+  assert.equal(client.timers.pendingCount, 1, 'failed probes must rearm the permission watchdog');
+  api.setProbeHook(() => ({ ok: false, code: 'forbidden' }));
+  await client.timers.runNext();
+  assert.equal(client.revoked, 1);
+  assert.equal(client.timers.pendingCount, 0);
+});
+
+test('a failed realtime bind keeps permission checks alive and can retry subscription', async () => {
+  const api = createFakeApi(); api.addRoom('bind-retry');
+  const subscribe = api.subscribe.bind(api);
+  let attempts = 0;
+  api.subscribe = async (...args) => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('temporary websocket auth failure');
+    return subscribe(...args);
+  };
+  const client = createClient({ api, userId: 'bind-user', roomId: 'bind-retry' });
+  await assert.doesNotReject(client.start());
+  assert.ok(client.timers.pendingCount > 0, 'Realtime failure must not disable permission checks');
+  assert.equal((await client.engine.syncNow()).ok, true);
+  assert.ok(attempts >= 2);
+  assert.equal(api.subscriptions.size, 1);
+  assert.equal(client.timers.pendingCount, 1, 'retry must not duplicate watchdogs');
+});
+
+for (const choice of ['cloud', 'local']) {
+  test(`conflict ${choice} choice refuses to discard work when its local backup fails`, async () => {
+    const api = createFakeApi(); api.addRoom('backup-' + choice);
+    const client = createClient({ api, userId: 'backup-user', roomId: 'backup-' + choice });
+    await client.start();
+    const decor = await enterSameDecorConflict(client, api, 'backup-' + choice);
+    const before = clone(client.store.readMeta('backup-user', 'backup-' + choice).queue);
+    client.store.writeBackup = () => false;
+    assert.equal((await client.engine.resolveConflict(choice)).ok, false);
+    assert.ok(client.engine.snapshot.conflict);
+    assert.equal(client.engine.isDirty, true);
+    assert.equal(client.state.decor.find(item => item.id === decor.id).x, 0.67);
+    assert.deepEqual(client.store.readMeta('backup-user', 'backup-' + choice).queue, before);
+    assert.match(client.statuses.at(-1).message, /备份|导出/);
+  });
+}
+
+test('local conflict choice also stops when backing up the remote version fails', async () => {
+  const api = createFakeApi(); api.addRoom('remote-backup');
+  const client = createClient({ api, userId: 'backup-user', roomId: 'remote-backup' });
+  await client.start();
+  await enterSameDecorConflict(client, api, 'remote-backup');
+  const backup = client.store.writeBackup.bind(client.store);
+  let writes = 0;
+  client.store.writeBackup = (...args) => ++writes === 2 ? false : backup(...args);
+  assert.equal((await client.engine.resolveConflict('local')).ok, false);
+  assert.ok(client.engine.snapshot.conflict);
+  assert.equal(client.engine.isDirty, true);
+  assert.equal(api.rooms.get('remote-backup').state.decor[0].x, 0.83);
+});
+
+test('restart retries a committed operation with a lost response before judging its baseline', async () => {
+  const api = createFakeApi(); api.addRoom('restart-ack');
+  const storage = createMemoryStorage();
+  const client = createClient({ api, userId: 'ack-user', roomId: 'restart-ack', storage });
+  await client.start();
+  client.state.fish[0].name = '重启前已提交'; client.engine.markDirty();
+  api.setApplyHook(({ commit }) => { commit(); return { ok: false, code: 'network_error' }; });
+  assert.equal((await client.engine.syncNow()).ok, false);
+  const pendingId = client.store.readMeta('ack-user', 'restart-ack').queue[0].id;
+  await client.engine.stop();
+  api.setApplyHook(null);
+  const restarted = createClient({ api, userId: 'ack-user', roomId: 'restart-ack', storage });
+  assert.equal((await restarted.start()).ok, true);
+  assert.equal(restarted.engine.snapshot.conflict, null, 'already committed work is not a new concurrent edit');
+  assert.equal(restarted.engine.isDirty, false);
+  assert.equal(api.calls.apply.at(-1).operationId, pendingId);
+  assert.equal(api.commits.length, 1);
+  assert.equal(restarted.state.fish[0].name, '重启前已提交');
+});
+
+test('restarting an uncommitted operation still reports a real remote same-object conflict', async () => {
+  const api = createFakeApi(); api.addRoom('restart-conflict');
+  const storage = createMemoryStorage();
+  const client = createClient({ api, userId: 'conflict-user', roomId: 'restart-conflict', storage });
+  await client.start();
+  client.state.fish[0].name = '本机尚未提交'; client.engine.markDirty();
+  await client.engine.stop();
+  api.mutate('restart-conflict', remote => { remote.fish[0].name = '伙伴新名字'; });
+  const restarted = createClient({ api, userId: 'conflict-user', roomId: 'restart-conflict', storage });
+  await restarted.start();
+  assert.ok(restarted.engine.snapshot.conflict);
+  assert.equal(restarted.state.fish[0].name, '本机尚未提交');
+  assert.equal(api.rooms.get('restart-conflict').state.fish[0].name, '伙伴新名字');
+  assert.equal(api.commits.length, 0);
+});
+
+test('restarting a pending operation rechecks a downgraded role before any replay', async () => {
+  const api = createFakeApi(); api.addRoom('restart-viewer');
+  const storage = createMemoryStorage();
+  const client = createClient({ api, userId: 'viewer-user', roomId: 'restart-viewer', storage });
+  await client.start();
+  client.state.fish[0].name = '旧编辑权限'; client.engine.markDirty();
+  await client.engine.stop();
+  api.rooms.get('restart-viewer').role = 'viewer';
+  const restarted = createClient({ api, userId: 'viewer-user', roomId: 'restart-viewer', storage });
+  await restarted.start();
+  assert.ok(restarted.engine.snapshot.conflict);
+  assert.equal(restarted.engine.canEdit, false);
+  assert.equal(api.calls.apply.length, 0);
+  assert.equal(restarted.state.fish[0].name, '旧编辑权限');
 });

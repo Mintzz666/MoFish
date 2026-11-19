@@ -46,6 +46,7 @@ export function createView3D({
   const listenerController = new AbortController();
   let scene3d = null;
   let disposed = false;
+  let contextLost = false;
   let paused = false;
   let state = null;
   const agents = new Map();
@@ -108,10 +109,6 @@ export function createView3D({
   function setFishCastShadow(agent, enabled) {
     const body = agent.group.children.find((child) => child.isMesh);
     if (body) body.castShadow = enabled;
-    const fishParts = agent.group.userData;
-    fishParts.tailPivot?.children.forEach((child) => { if (child.isMesh) child.castShadow = enabled; });
-    if (fishParts.pectoralL) fishParts.pectoralL.castShadow = enabled;
-    if (fishParts.pectoralR) fishParts.pectoralR.castShadow = enabled;
   }
 
   function setQualityPolicy(policy) {
@@ -170,6 +167,7 @@ export function createView3D({
 
   function onContextLost(event) {
     event.preventDefault();
+    contextLost = true;
     stop();
     onError('context-lost');
   }
@@ -204,7 +202,7 @@ export function createView3D({
       }
       agent.fish = fish;
       agent.appearance = appearance;
-      const scale = type.body.len * fishSizeFactor(fish.growth) * appearance.lenScale * 1.2;
+      const scale = type.body.len * fishSizeFactor(fish.growth) * appearance.lenScale * 1.48;
       agent.group.scale.setScalar(scale);
       if (agent.visualScale == null) agent.visualScale = scale;
       agent.visualScale = scale;
@@ -925,6 +923,25 @@ export function createView3D({
     return true;
   }
 
+  function captureFrame() {
+    if (disposed) throw new Error('鱼缸画面已关闭，请重新打开后再拍。');
+    if (contextLost) throw new Error('3D 画面已中断，请恢复画面后再拍。');
+    if (!state || !scene3d) throw new Error('鱼缸画面尚未准备好，请稍后再拍。');
+    return scene3d.captureFrame();
+  }
+
+  function resetCamera() {
+    if (disposed || contextLost || !scene3d) return;
+    scene3d.resetCamera();
+    notifyInteraction();
+  }
+
+  function getCameraInfo() {
+    if (!scene3d || disposed) return null;
+    const { yaw, pitch, distance, target } = scene3d.cameraState;
+    return Object.freeze({ yaw, pitch, distance, target: Object.freeze({ x: target.x, y: target.y, z: target.z }) });
+  }
+
   // ---------------------------------------------------------------- 生命周期
   // Quality changes affect runtime effects and frame pacing, retaining this canvas and geometry.
   function setNight(on) {
@@ -976,10 +993,13 @@ export function createView3D({
 
   return {
     setState, setMode, setPlayMode, greetFish, setNight, feedRandom, resize, pause, resume, dispose,
+    captureFrame, resetCamera,
+    get cameraInfo() { return getCameraInfo(); },
     setQualityPolicy, setActivity, notifyInteraction,
     selectDecor, getSelected, nudgeSelected,
     spawnFood,
     get quality() { return currentQuality; },
+    get lightingMix() { return scene3d?.night ?? 0; },
     get performanceInfo() { return renderPolicy.performanceInfo; },
     get playMode() { return playMode; },
     get motionInfo() {

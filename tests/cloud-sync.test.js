@@ -334,6 +334,88 @@ test('冲突处理：选择保留云端 → 采用云端存档，本机改动归
   assert.equal(backups[0].state.fish[0].name, '本机要保留的');
 });
 
+for (const choice of ['cloud', 'local']) {
+  for (const failure of ['quota', 'false']) {
+    test(`冲突备份失败（${failure}）：选择 ${choice} 不覆盖、不清冲突，恢复存储后可重试`, async () => {
+      const [deviceA, deviceB] = makeDevices(2);
+      const sessionA = await deviceA.register();
+      await deviceA.engine.setSession(sessionA.session);
+      const sessionB = await deviceB.stack.auth.signIn({ email: 'me@example.com', password: 'goodpassword' });
+      await deviceB.engine.setSession(sessionB.session);
+
+      deviceA.current.fish[0].name = '云端需要保留的';
+      await deviceA.engine.flush({ reason: 'backup-failure-setup' });
+      deviceB.current.fish[0].name = '本机需要保留的';
+      await deviceB.engine.flush({ reason: 'backup-failure-setup' });
+      assert.equal(deviceB.engine.status, STATUS.CONFLICT);
+
+      const uid = sessionB.session.user.id;
+      const aquariumId = deviceB.engine.snapshot.aquariumId;
+      const localBefore = canonicalState(deviceB.current);
+      const server = [...deviceB.fake.aquariums.values()][0];
+      const cloudBefore = canonicalState(server.state);
+      const revisionBefore = server.revision;
+      const snapshotBefore = deviceB.engine.snapshot;
+      const conflictBefore = deviceB.engine.conflictDetail();
+      const pendingBefore = deviceB.raw.getItem(keys.pending(uid, aquariumId));
+      const pointerBefore = deviceB.raw.getItem(keys.currentAquarium(uid));
+      const cacheBefore = deviceB.raw.getItem(keys.accountState(uid, aquariumId));
+      const savesBefore = deviceB.countRequests('save_aquarium');
+      const settlesBefore = deviceB.countRequests('settle_growth');
+      const originalSetItem = deviceB.raw.setItem;
+      const originalWriteBackup = deviceB.store.writeBackup;
+      let backupAttempts = 0;
+      if (failure === 'quota') {
+        deviceB.raw.setItem = (key, value) => {
+          if (key.startsWith('mofish.backup.')) {
+            backupAttempts += 1;
+            const error = new Error('localStorage quota exceeded');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+          return originalSetItem(key, value);
+        };
+      } else {
+        deviceB.store.writeBackup = () => { backupAttempts += 1; return false; };
+      }
+
+      const failed = await deviceB.engine.resolveConflict(choice);
+      assert.equal(backupAttempts, 1, '必须尝试备份被覆盖的副本');
+      assert.equal(failed.ok, false, '备份失败必须阻止解决冲突');
+      assert.equal(failed.error?.code, 'backup_failed');
+      assert.equal(deviceB.engine.status, STATUS.CONFLICT);
+      assert.deepEqual(deviceB.engine.snapshot, snapshotBefore, '冲突、鱼缸指针和基线均不得改变');
+      assert.deepEqual(deviceB.engine.conflictDetail(), conflictBefore);
+      assert.equal(canonicalState(deviceB.current), localBefore, '本机内存不被云端替换');
+      assert.equal(canonicalState(server.state), cloudBefore, '云端不被本机覆盖');
+      assert.equal(server.revision, revisionBefore);
+      assert.equal(deviceB.raw.getItem(keys.pending(uid, aquariumId)), pendingBefore, '待同步副本不被清除');
+      assert.equal(deviceB.raw.getItem(keys.currentAquarium(uid)), pointerBefore);
+      assert.equal(deviceB.raw.getItem(keys.accountState(uid, aquariumId)), cacheBefore);
+      assert.equal(deviceB.store.listBackups(uid, aquariumId).length, 0, '模拟失败确实没有留下备份');
+      assert.equal(deviceB.countRequests('save_aquarium'), savesBefore, '备份失败后不能继续上传');
+      assert.equal(deviceB.countRequests('settle_growth'), settlesBefore, '备份失败后不能继续结算或采用云端');
+      assert.match(deviceB.statuses.at(-1).message, /备份.*失败/);
+      assert.match(deviceB.notices.at(-1), /导出.*重试/, '必须明显提示用户先导出，再重试');
+
+      deviceB.raw.setItem = originalSetItem;
+      deviceB.store.writeBackup = originalWriteBackup;
+      const retried = await deviceB.engine.resolveConflict(choice);
+      assert.equal(retried.ok, true, '恢复存储后原冲突仍可重新处理');
+      assert.equal(deviceB.engine.status, STATUS.SYNCED);
+      assert.equal(deviceB.engine.snapshot.conflict, null);
+      assert.equal(deviceB.store.readPending(uid, aquariumId), null);
+      const backups = deviceB.store.listBackups(uid, aquariumId);
+      assert.equal(backups.length, 1);
+      assert.equal(canonicalState(backups[0].state), choice === 'cloud' ? localBefore : cloudBefore,
+        '重试成功前必须备份将被覆盖的那一份');
+      assert.equal(deviceB.current.fish[0].name, choice === 'cloud' ? '云端需要保留的' : '本机需要保留的');
+      assert.equal(server.state.fish[0].name, deviceB.current.fish[0].name);
+    });
+  }
+}
+
+// 冲突显示后，备份和上传均须使用请求结束时的最新本机状态。
 test('冲突显示后继续编辑：两种解决选择都使用或备份最新本机状态', async () => {
   for (const choice of ['local', 'cloud']) {
     const fake = createFakeSupabase({ startMs: START });

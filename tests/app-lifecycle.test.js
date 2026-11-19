@@ -1,0 +1,347 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import { initial, catchUp, canonicalState, updateDecor, validate } from '../web/model.js';
+import { createGuestGrowthClock } from '../web/guest-growth.js';
+import { createLocalStore } from '../web/storage.js';
+import { createCollaborationRouter } from '../web/cloud/collaboration-router.js';
+import { createMemoryStorage } from './helpers/memory-storage.mjs';
+
+const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+const between = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+const HOUR = 3600000;
+const NOW = 1800000000000;
+
+function saveHarness() {
+  let now = NOW;
+  const state = initial(now);
+  const store = createLocalStore(createMemoryStorage());
+  const context = vm.createContext({
+    state, store, canonicalState, catchUp, persistedCanonical: canonicalState(state), guestStateActive: true,
+    guestGrowthClock: createGuestGrowthClock(state),
+    Date: { now: () => now },
+    engine: { isCloud: false, markDirty() { throw Error('guest must not upload'); } },
+    $: () => ({ hidden: true, textContent: '' }),
+    view: null, observationUI: null, refreshAll() {}
+  });
+  vm.runInContext(between('function persistLocal()', '// ------------------------------------------------------------------ 喂食与进食'), context);
+  return { context, advance(ms) { now += ms; }, save() { return context.save(); } };
+}
+
+test('guest saves settle time before changing the persistence timestamp', () => {
+  const h = saveHarness();
+  for (let i = 0; i < 4; i++) { h.advance(HOUR); assert.equal(h.save(), true); }
+  assert.ok(Math.abs(h.context.state.fish[0].growth - 0.05 * 4 / 24) < 1e-12);
+  h.save();
+  assert.ok(Math.abs(h.context.state.fish[0].growth - 0.05 * 4 / 24) < 1e-12, 'same instant is not credited twice');
+});
+
+test('decor edit timestamps do not discard guest time, and cloud saves never settle locally', () => {
+  const h = saveHarness();
+  h.advance(HOUR);
+  h.context.state = updateDecor(h.context.state, h.context.state.decor[0].id, { x: 0.7 }, NOW + HOUR).state;
+  h.save();
+  assert.ok(Math.abs(h.context.state.fish[0].growth - 0.05 / 24) < 1e-12);
+  const growth = h.context.state.fish[0].growth;
+  h.context.engine = { isCloud: true, persistLocal: () => true, markDirty() {} };
+  h.advance(HOUR); h.save();
+  assert.equal(h.context.state.fish[0].growth, growth);
+});
+
+test('delayed shared sign-out cannot persist an account aquarium into the guest slot', async () => {
+  const h = saveHarness();
+  h.context.store.writeGuest(h.context.state);
+  const guestName = h.context.state.fish[0].name;
+  let finishStop;
+  let delayedStop = false;
+  const legacy = { generation: 0, isCloud: false, isDirty: false, pendingFeeds: 0, snapshot: {},
+    async setSession(session) { this.isCloud = Boolean(session); this.generation++; return { ok: true }; } };
+  const shared = { generation: 0, isCloud: false, isDirty: false, pendingFeeds: 0, canEdit: true, snapshot: {},
+    async start() { this.isCloud = true; return { ok: true }; },
+    async stop() { this.isCloud = false; this.generation++; if (delayedStop) await new Promise(resolve => { finishStop = resolve; }); } };
+  const router = createCollaborationRouter({ legacy, shared, store: h.context.store });
+  await router.engine.setSession({ user: { id: 'test-account' } });
+  await router.openAquarium('test-room');
+  h.context.engine = router.engine;
+  h.context.state = initial(NOW);
+  h.context.state.fish[0].name = '不得写入游客槽的账号鱼';
+  h.context.guestStateActive = false; // applyState marks account/shared snapshots as non-guest
+  delayedStop = true;
+  const signout = router.engine.setSession(null);
+  assert.equal(router.engine.isCloud, false);
+  assert.equal(router.engine.isShared, true);
+  h.advance(HOUR);
+  assert.equal(h.context.persistLocal(), false, 'timer/pagehide must not save during stopRealtime');
+  assert.equal(h.context.store.readGuest().fish[0].name, guestName);
+  assert.equal(h.context.state.fish[0].growth, 0, 'account growth must not be credited locally');
+  finishStop(); await signout;
+  assert.equal(h.context.persistLocal(), false, 'wait until the actual guest snapshot is restored');
+  h.context.state = h.context.store.readGuest();
+  h.context.guestGrowthClock.reset(h.context.state);
+  h.context.guestStateActive = true;
+  assert.equal(h.context.persistLocal(), true);
+  assert.equal(h.context.store.readGuest().fish[0].name, guestName);
+});
+
+test('guest growth clock caps absence, respects new fish birth and resets for imported saves', () => {
+  const state = initial(NOW);
+  state.fish[1].born = NOW + 2 * HOUR;
+  const clock = createGuestGrowthClock(state);
+  state.savedAt = NOW + 3 * HOUR; // edits/storage may already have changed it
+  clock.settle(state, NOW + 3 * HOUR);
+  assert.ok(Math.abs(state.fish[0].growth - 0.05 * 3 / 24) < 1e-12);
+  assert.ok(Math.abs(state.fish[1].growth - 0.05 / 24) < 1e-12);
+  const imported = initial(NOW);
+  clock.reset(imported);
+  clock.settle(imported, NOW + 72 * HOUR);
+  assert.equal(imported.fish[0].growth, 0.05);
+  clock.settle(imported, NOW + 72 * HOUR);
+  assert.equal(imported.fish[0].growth, 0.05);
+});
+
+function importHarness({ sessionAtBoot = false } = {}) {
+  let resolveFile;
+  const file = { size: 1000, text: () => new Promise(resolve => { resolveFile = resolve; }) };
+  const target = { files: [file], value: 'selected.json' };
+  const input = {};
+  let applied = null;
+  let confirmations = 0;
+  const notices = [];
+  const context = vm.createContext({
+    $: () => input, engine: { isShared: false, isCloud: false, generation: 1 },
+    hasSession: sessionAtBoot, validate, catchUp, Date: { now: () => NOW + HOUR },
+    guestGrowthClock: { reset() {} },
+    toast: text => notices.push(text), confirm: () => { confirmations++; return true; },
+    undoStack: { clear() {} }, audioCtx: null, photoUI: { clear() {} },
+    applyState: state => { applied = state; }, save: () => true,
+    selectedDecorId: null, pendingDecorId: null
+  });
+  vm.runInContext(between("$('import-file').onchange =", '// ------------------------------------------------------------------ 账号界面'), context);
+  return { context, target, notices, get applied() { return applied; }, get confirmations() { return confirmations; },
+    start: () => input.onchange({ target }), finish: state => resolveFile(JSON.stringify(state)) };
+}
+
+test('an import started as guest cannot cross an account/aquarium switch while file reading', async () => {
+  const h = importHarness();
+  const pending = h.start();
+  h.context.engine.isShared = true;
+  h.context.engine.isCloud = true;
+  h.context.engine.generation++;
+  h.finish(initial(NOW));
+  await pending;
+  assert.equal(h.applied, null);
+  assert.equal(h.confirmations, 0, 'do not ask to overwrite a different identity');
+  assert.ok(h.notices.some(text => /变化|切换/.test(text)));
+  assert.equal(h.target.value, '');
+});
+
+test('an import cannot cross an identity switch while audio suspension is pending', async () => {
+  const h = importHarness();
+  let resume;
+  h.context.audioCtx = { suspend: () => new Promise(resolve => { resume = resolve; }) };
+  const pending = h.start();
+  h.finish(initial(NOW));
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(h.applied, null, 'do not replace state before the last asynchronous step');
+  h.context.engine.generation++;
+  resume();
+  await pending;
+  assert.equal(h.applied, null);
+});
+
+test('a guest import after logout uses current mode rather than the boot session flag', async () => {
+  const h = importHarness({ sessionAtBoot: true });
+  const pending = h.start();
+  h.finish(initial(Date.now() - HOUR));
+  await pending;
+  assert.ok(h.applied?.fish[0].growth > 0, 'logged-out guest receives offline growth');
+});
+
+test('fish card artwork follows persisted look seed even when id/species/growth are unchanged', () => {
+  const state = initial(NOW);
+  state.fish = [state.fish[0]];
+  const fish = state.fish[0];
+  const card = { setAttribute() {}, nextElementSibling: null };
+  const art = { innerHTML: '' };
+  const record = { card, art, name: {}, detail: {}, fill: { style: {} }, artKey: '' };
+  const list = { firstElementChild: card };
+  let renders = 0;
+  const context = vm.createContext({ state, fishCards: new Map([[fish.id, record]]),
+    $: () => list, Date: { now: () => NOW }, activeFishId: null,
+    describeStage: () => ({ name: '鱼苗期' }), ageDays: () => 0,
+    fishSVG: f => { renders++; return String(f.look.seed); }
+  });
+  vm.runInContext(between('function refreshFishList()', 'function refreshPanels()'), context);
+  context.refreshFishList();
+  const original = art.innerHTML;
+  context.refreshFishList();
+  assert.equal(renders, 1, 'unchanged appearance retains its artwork');
+  fish.look.seed = (fish.look.seed ^ 12345) >>> 0;
+  context.refreshFishList();
+  assert.notEqual(art.innerHTML, original);
+  assert.equal(renders, 2);
+});
+
+function renameHarness({ canEdit = true } = {}) {
+  const state = initial(NOW);
+  const listeners = new Map();
+  let focused = 0, selected = 0, applied = 0, saved = 0;
+  const notices = [];
+  const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  const input = {
+    value: '',
+    focus() { focused++; },
+    select() { selected++; },
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); },
+    emit(type, event) { for (const fn of listeners.get(type) || []) fn(event); }
+  };
+  const nodes = {
+    'fish-title': { textContent: '' },
+    'fish-info': { textContent: '' },
+    'fish-name': input,
+    'fish-dialog': dialog,
+    rename: { onclick: null }
+  };
+  const context = vm.createContext({
+    state, activeFishId: null,
+    $: id => nodes[id],
+    canEditAquarium: () => canEdit,
+    fishAppearance: () => ({ name: '落日金' }),
+    describeStage: () => ({ name: '鱼苗期' }),
+    ageDays: () => 0,
+    applyState() { applied++; },
+    save() { saved++; return true; },
+    toast: msg => notices.push(msg)
+  });
+  vm.runInContext(between('function openFishDialog(', '// ------------------------------------------------------------------ 存档面板'), context);
+  return {
+    context, state, dialog, input, nodes, notices,
+    get focused() { return focused; },
+    get selected() { return selected; },
+    get applied() { return applied; },
+    get saved() { return saved; }
+  };
+}
+
+test('fish rename dialog focuses input, submits on Enter, and ignores IME composition Enter', () => {
+  const h = renameHarness();
+  const fish = h.state.fish[0];
+  h.context.openFishDialog(fish.id);
+  assert.equal(h.dialog.open, true);
+  assert.equal(h.input.value, fish.name);
+  assert.equal(h.focused, 1);
+  assert.equal(h.selected, 1);
+
+  h.input.value = '小橙子';
+  let prevented = false;
+  h.input.emit('keydown', { key: 'Enter', isComposing: true, preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
+  assert.equal(h.saved, 0);
+  assert.equal(h.dialog.open, true);
+
+  h.input.emit('keydown', { key: 'Enter', isComposing: false, keyCode: 229, preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
+  assert.equal(h.saved, 0);
+
+  h.input.emit('keydown', { key: 'Enter', isComposing: false, keyCode: 13, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(fish.name, '小橙子');
+  assert.equal(h.applied, 1);
+  assert.equal(h.saved, 1);
+  assert.equal(h.dialog.open, false);
+  assert.equal(h.notices.at(-1), '名字记住啦。');
+});
+
+test('fish rename avoids redundant save on unchanged or blank input and respects read-only mode', () => {
+  const h = renameHarness();
+  const fish = h.state.fish[0];
+  const originalName = fish.name;
+  h.context.openFishDialog(fish.id);
+
+  // Unchanged name closes quietly without saving or dirtying cloud sync.
+  h.nodes.rename.onclick();
+  assert.equal(h.dialog.open, false);
+  assert.equal(h.applied, 0);
+  assert.equal(h.saved, 0);
+  assert.equal(h.notices.length, 0);
+
+  // Blank input restores original name, keeps dialog open, and does not save.
+  h.context.openFishDialog(fish.id);
+  h.input.value = '   ';
+  h.nodes.rename.onclick();
+  assert.equal(h.dialog.open, true);
+  assert.equal(fish.name, originalName);
+  assert.equal(h.input.value, originalName);
+  assert.equal(h.saved, 0);
+  assert.match(h.notices.at(-1), /请输入/);
+
+  // Read-only shared viewer cannot rename via click or Enter.
+  const ro = renameHarness({ canEdit: false });
+  const roFish = ro.state.fish[0];
+  const roOriginal = roFish.name;
+  ro.context.openFishDialog(roFish.id);
+  ro.input.value = '越权改名';
+  ro.nodes.rename.onclick();
+  ro.input.emit('keydown', { key: 'Enter', isComposing: false, preventDefault() {} });
+  assert.equal(roFish.name, roOriginal);
+  assert.equal(ro.saved, 0);
+});
+
+test('decor undo button disabled state tracks history length, renderer mode, and edit access', () => {
+  const state = initial(NOW);
+  const undoBtn = { disabled: false, title: '' };
+  const floatUndo = { disabled: false };
+  const floatDelete = { disabled: false };
+  const floatBar = {
+    hidden: false,
+    querySelector(sel) {
+      if (sel === '[data-decor-action="undo"]') return floatUndo;
+      if (sel === '[data-decor-action="delete"]') return floatDelete;
+      return null;
+    }
+  };
+  const nodes = {
+    'decor-undo': undoBtn,
+    'decor-picker': null,
+    'decor-detail': { hidden: false },
+    'decor-empty': { hidden: false },
+    'decor-title': { textContent: '' },
+    'decor-pending-actions': { hidden: false },
+    'float-confirm': { hidden: false, textContent: '' },
+    'float-cancel': { hidden: false },
+    'decor-state': { textContent: '' }
+  };
+  let canEdit = true, viewMode = '3d', stackLen = 0;
+  const context = vm.createContext({
+    state, floatBar, selectedDecorId: null, pendingDecorId: null, editMode: 'decor',
+    decorPickerSignature: '', KIND_META: {},
+    undoStack: { get length() { return stackLen; } },
+    get viewMode() { return viewMode; },
+    canEditAquarium: () => canEdit,
+    $: id => nodes[id]
+  });
+  vm.runInContext(between('function refreshDecorPanel()', '// ------------------------------------------------------------------ 声音'), context);
+
+  context.refreshDecorPanel();
+  assert.equal(undoBtn.disabled, true);
+  assert.equal(floatUndo.disabled, true);
+  assert.match(undoBtn.title, /暂无/);
+
+  stackLen = 2;
+  context.refreshDecorPanel();
+  assert.equal(undoBtn.disabled, false);
+  assert.equal(floatUndo.disabled, false);
+  assert.match(undoBtn.title, /撤销/);
+
+  viewMode = '2d';
+  context.refreshDecorPanel();
+  assert.equal(undoBtn.disabled, true);
+  assert.equal(floatUndo.disabled, true);
+
+  viewMode = '3d';
+  canEdit = false;
+  context.refreshDecorPanel();
+  assert.equal(undoBtn.disabled, true);
+  assert.equal(floatUndo.disabled, true);
+});

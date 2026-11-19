@@ -442,6 +442,13 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
         setNotice('已保留现状和本机改动，稍后再处理。', 'warn');
         return;
       }
+      if (result?.ok === false) {
+        const backupFailed = (result.code || result.error?.code) === 'backup_failed';
+        setNotice(result.error?.message || (backupFailed
+          ? '冲突副本备份失败，尚未覆盖存档。请先导出需要保留的存档，释放本机空间后重试。'
+          : '处理没有完成，改动和冲突已保留。请稍后重试。'), 'error');
+        return;
+      }
       showSyncNotice();
     } catch {
       if (!isStale(token) && engine.generation === gen) setNotice('处理没有完成，请保留本机备份并稍后重试。', 'error');

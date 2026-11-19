@@ -5,7 +5,8 @@
 // - 检测到 service_role JWT 或 sb_secret_ 前缀时直接让构建失败，避免管理密钥被打进前端；
 // - 校验逻辑与运行时共用 web/cloud/config.js，不做两套判断。
 
-import { cp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { cp, rm, mkdir, writeFile, readFile, lstat } from 'node:fs/promises';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readCloudConfig, classifyKey } from './web/cloud/config.js';
@@ -45,19 +46,38 @@ if (url || anonKey) {
   resolved = { config, keyKind };
 }
 
-await rm('dist', { recursive: true, force: true });
-await mkdir('dist', { recursive: true });
+// Tests get a fresh, project-local output so they cannot replace a running preview.
+// Alternate output is deliberately not a general-purpose recursive-delete option.
+const outputDir = path.resolve(process.env.MOFISH_TEST_BUILD_DIR || 'dist');
+const displayDir = path.relative(process.cwd(), outputDir).split(path.sep).join('/');
+const outputFile = name => path.join(outputDir, name);
+if (process.env.MOFISH_TEST_BUILD_DIR) {
+  if (!/^\.local\/(?:[\w.-]+\/)*asset-build-[\w-]+\/dist$/.test(displayDir)) {
+    throw new Error('Test build output must be a fresh .local/.../asset-build-*/dist directory');
+  }
+  let parent = process.cwd();
+  for (const part of displayDir.split('/').slice(0, -1)) {
+    parent = path.join(parent, part);
+    const info = await lstat(parent); // lstat never follows a parent symlink outside the project.
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Test build parent must be a real project-local directory');
+  }
+  await mkdir(outputDir); // EEXIST is intentional: never remove or replace alternate output.
+} else {
+  if (displayDir !== 'dist') throw new Error('Unexpected default build target');
+  await rm(outputDir, { recursive: true, force: true });
+  await mkdir(outputDir, { recursive: true });
+}
 // 只复制真正需要发布的静态文件；JS 由 esbuild 打包（含 three 与认证 SDK），不再暴露源码模块。
 const STATIC_FILES = ['index.html', 'style.css', 'sharing.css', 'icon.svg', 'manifest.webmanifest', '_headers', 'sw.js', 'config.js', 'THIRD-PARTY-NOTICES.txt'];
 for (const file of STATIC_FILES) {
-  await cp(`web/${file}`, `dist/${file}`);
+  await cp(`web/${file}`, outputFile(file));
 }
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 const sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim();
 // Include content in the build identity, including uncommitted development previews.
 const result = await build({
   entryPoints: ['web/app.js'],
-  outdir: 'dist/assets',
+  outdir: outputFile('assets'),
   entryNames: '[name]-[hash]',
   chunkNames: '[name]-[hash]',
   splitting: true,
@@ -73,21 +93,21 @@ const result = await build({
 });
 
 if (resolved) {
-  await writeFile('dist/config.js', configModule({
+  await writeFile(outputFile('config.js'), configModule({
     ...(process.env.MOFISH_PHASE === 'c' ? { phase: 'c' } : {}),
     supabaseUrl: resolved.config.url,
     supabaseAnonKey: resolved.config.anonKey
   }));
-  console.log(`Built static aquarium in dist/ · 云同步已启用（项目 ${resolved.config.projectRef || resolved.config.url}，key 类型 ${resolved.keyKind}）`);
+  console.log(`Built static aquarium in ${displayDir}/ · 云同步已启用（项目 ${resolved.config.projectRef || resolved.config.url}，key 类型 ${resolved.keyKind}）`);
   console.log('提示：公开 key 会出现在前端属预期行为，数据边界由数据库 RLS 保证。');
 } else {
-  console.log('Built static aquarium in dist/ · 未配置云同步（dist/config.js 为空，游客模式）');
+  console.log(`Built static aquarium in ${displayDir}/ · 未配置云同步（config.js 为空，游客模式）`);
   console.log('如需启用：设置 MOFISH_SUPABASE_URL 与 MOFISH_SUPABASE_ANON_KEY 后重新构建（见 docs/CLOUD-SETUP.md）。');
 }
 
 const outputs = result.metafile.outputs;
 const entry = Object.keys(outputs).find(name => outputs[name].entryPoint === 'web/app.js');
-const relative = name => name.replace(/^dist\//, '');
+const relative = name => path.relative(outputDir, path.resolve(name)).split(path.sep).join('/');
 const initial = new Set();
 function collect(name) {
   if (initial.has(name)) return;
@@ -95,29 +115,29 @@ function collect(name) {
   for (const item of outputs[name]?.imports || []) if (item.kind !== 'dynamic-import') collect(item.path);
 }
 collect(entry);
-let html = await readFile('dist/index.html', 'utf8');
+let html = await readFile(outputFile('index.html'), 'utf8');
 html = html.replace('src="app.js"', `src="${relative(entry)}"`);
 const styles = [];
 for (const name of ['style.css','sharing.css']) {
-  const bytes = await readFile('dist/' + name);
+  const bytes = await readFile(outputFile(name));
   const parsed = await transform(bytes.toString(), {loader:'css',logLevel:'silent'});
   if (parsed.warnings.length) throw new Error(`${name}: ${parsed.warnings.map(w => w.text).join('; ')}`);
   const hash = createHash('sha256').update(bytes).digest('hex').slice(0,12);
   const hashed = `assets/${name.replace('.css', '')}-${hash}.css`;
-  await writeFile('dist/' + hashed, bytes);
+  await writeFile(outputFile(hashed), bytes);
   html = html.replace(`href="${name}"`, `href="${hashed}"`);
   styles.push(hashed);
 }
-await writeFile('dist/index.html', html);
+await writeFile(outputFile('index.html'), html);
 // A tiny compatibility entry; pages always reference the content-addressed entry.
-await writeFile('dist/app.js', `import './${relative(entry)}';\n`);
+await writeFile(outputFile('app.js'), `import './${relative(entry)}';\n`);
 const shell = ['index.html','config.js','icon.svg','manifest.webmanifest',...styles,...[...initial].map(relative)];
 const lazy = Object.keys(outputs).filter(name => !initial.has(name)).map(relative);
-const hashes = Object.fromEntries(await Promise.all([...shell,...lazy].map(async name => [name,createHash('sha256').update(await readFile('dist/'+name)).digest('hex')])));
+const hashes = Object.fromEntries(await Promise.all([...shell,...lazy].map(async name => [name,createHash('sha256').update(await readFile(outputFile(name))).digest('hex')])));
 const swTemplate = await readFile('web/sw.js','utf8');
 const buildId = createHash('sha256').update(JSON.stringify(hashes)).update(swTemplate).digest('hex').slice(0,16);
 const manifest = {version:pkg.version,buildId,sourceSha,entry:relative(entry),shell,lazy,hashes};
-await writeFile('dist/asset-manifest.json', JSON.stringify(manifest,null,2)+'\n');
+await writeFile(outputFile('asset-manifest.json'), JSON.stringify(manifest,null,2)+'\n');
 const sw = swTemplate.replace('__MOFISH_ASSET_MANIFEST__', JSON.stringify(manifest));
-await writeFile('dist/sw.js', sw);
+await writeFile(outputFile('sw.js'), sw);
 console.log(`MoFish V${pkg.version} · build ${buildId} · initial ${initial.size} / lazy ${lazy.length} JavaScript files`);

@@ -718,6 +718,12 @@ export function createSyncEngine({
   async function resolveConflict(choice, { gen = generation } = {}) {
     if (!conflict) return { ok: true, skipped: 'no_conflict' };
     const uid = userId();
+    const backupFailed = () => {
+      const message = '冲突副本备份失败，本机存储空间可能不足或不可用。尚未覆盖任何存档，冲突已保留；请先导出需要保留的存档，释放本机存储空间后再重试。';
+      setStatus(STATUS.CONFLICT, message);
+      notify(message);
+      return { ok: false, error: { code: 'backup_failed', message } };
+    };
 
     if (choice === 'later') {
       conflict.localState = validate(getState());
@@ -737,7 +743,7 @@ export function createSyncEngine({
       // up the live state at resolution time so choosing cloud never erases
       // edits made after the conflict was first shown.
       const latestLocal = validate(getState());
-      if (uid && aquariumId) store.writeBackup(uid, aquariumId, latestLocal);
+      if (uid && aquariumId && !store.writeBackup(uid, aquariumId, latestLocal)) return backupFailed();
       aquariumId = ensured.result.aquariumId;
       conflict = null;
       const parsed = adopt(validate(ensured.result.state), ensured.result.revision);
@@ -762,7 +768,7 @@ export function createSyncEngine({
       }
 
       const latestLocal = validate(getState());
-      if (uid) store.writeBackup(uid, current.result.aquariumId, current.result.state);
+      if (uid && !store.writeBackup(uid, current.result.aquariumId, current.result.state)) return backupFailed();
       aquariumId = current.result.aquariumId;
       const targetRevision = current.result.revision;
       conflict = null;

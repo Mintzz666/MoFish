@@ -7,6 +7,7 @@ import { FISH_TYPE_BY_ID, DECOR_KINDS } from './catalog.js';
 import { fishAppearance, decorAppearance, fishSizeFactor, fishProportions, mulberry32, hashSeed } from './model.js';
 import { angleDelta, turnToward, uprightFishPose } from './aquarium/sprite-motion.js';
 import { createRenderPolicy } from './render-policy.js';
+import { copyCanvasFrame } from './capture-frame.js';
 
 const TAU = Math.PI * 2;
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
@@ -30,6 +31,10 @@ export function createView2D({
   let last = 0;
   let paused = false;
   let disposed = false;
+  let contextLost = false;
+  let hasRenderedFrame = false;
+  let frameWidth = 0;
+  let frameHeight = 0;
   let isNight = night;
   let nightMix = night ? 1 : 0;
   const renderPolicy = createRenderPolicy();
@@ -49,6 +54,7 @@ export function createView2D({
   const now = () => globalThis.performance?.now?.() ?? Date.now();
 
   function resize() {
+    hasRenderedFrame = false; // Assigning the backing size clears even an unchanged canvas.
     const rect = canvas.getBoundingClientRect();
     const nextW = Math.max(2, rect.width), nextH = Math.max(2, rect.height);
     if (nextW !== W || nextH !== H) {
@@ -69,6 +75,7 @@ export function createView2D({
   }
 
   function setState(next) {
+    hasRenderedFrame = false; // Never capture pixels belonging to a previous aquarium/state.
     state = next;
     const seen = new Set();
     agentList.length = 0;
@@ -745,7 +752,7 @@ export function createView2D({
   }
 
   function render(ts) {
-    if (disposed || paused) return;
+    if (disposed || paused || contextLost || !ctx || ctx.isContextLost?.()) return;
     if (!renderPolicy.shouldRender(ts)) {
       raf = requestAnimationFrame(render);
       return;
@@ -779,6 +786,9 @@ export function createView2D({
       ctx.ellipse(ripple.x, ripple.y, 8 + ripple.age * 40, 3 + ripple.age * 14, 0, 0, TAU);
       ctx.stroke();
     }
+    hasRenderedFrame = Boolean(state);
+    frameWidth = canvas.width;
+    frameHeight = canvas.height;
     renderPolicy.recordWork(now() - workStartedAt, ts);
     applyEffectsLevel();
     raf = requestAnimationFrame(render);
@@ -871,11 +881,34 @@ export function createView2D({
   };
   canvas.addEventListener('keydown', onKeyDown, { signal: listenerController.signal });
 
+  function captureFrame() {
+    if (disposed) throw new Error('鱼缸画面已关闭，请重新打开后再拍。');
+    if (contextLost || !ctx || ctx.isContextLost?.()) throw new Error('2D 画面已中断，请恢复画面后再拍。');
+    if (!hasRenderedFrame || canvas.width !== frameWidth || canvas.height !== frameHeight) {
+      throw new Error('鱼缸画面尚未准备好，请稍后再拍。');
+    }
+    return copyCanvasFrame(canvas);
+  }
+
+  canvas.addEventListener('contextlost', () => {
+    contextLost = true;
+    hasRenderedFrame = false;
+    stop();
+  }, { signal: listenerController.signal });
+  canvas.addEventListener('contextrestored', () => {
+    contextLost = false;
+    hasRenderedFrame = false;
+    stop();
+    start();
+  }, { signal: listenerController.signal });
+
   resize();
   start();
 
   return {
-    setState, setNight, resize, feedRandom, spawnFood,
+    setState, setNight, resize, feedRandom, spawnFood, captureFrame,
+    get captureReady() { return !disposed && !contextLost && hasRenderedFrame && canvas.width === frameWidth && canvas.height === frameHeight; },
+    get lightingMix() { return nightMix; },
     setQualityPolicy,
     setActivity,
     notifyInteraction,

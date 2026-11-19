@@ -1,0 +1,81 @@
+{
+  "schema": "mofish-review-v1",
+  "date": "2026-11-05",
+  "source": {
+    "branch": "codex/v0.2-review-hardening",
+    "baseCommit": "2a8c59939f38350900e2b20e3ae6096db6a06fe8",
+    "uncommittedWorkingTree": true,
+    "changedJsFilesSha256": "201c3bd674218458f941afb056f1f6ded6378c71f0afa1183209babcf6cf4249",
+    "fingerprintMethod": "SHA256 of JSON array of sorted changed JS file paths and their SHA256 values; full array retained locally in final-build-verification.json"
+  },
+  "localBuild": {
+    "version": "0.2.0",
+    "saveSchema": 2,
+    "buildId": "d6298bd4ac4cb67a",
+    "cloudConfig": "unconfigured_guest_only",
+    "verifiedResourceHashes": 9,
+    "deployed": false
+  },
+  "runtime": {
+    "node": "24.21.0",
+    "chrome": "157.0.8103.38",
+    "gpu": "ANGLE SwiftShader software rendering",
+    "chromeSandboxRetained": true
+  },
+  "verification": {
+    "baselineStrict": { "passed": 267, "failed": 0, "skipped": 0 },
+    "finalStrict": { "passed": 289, "failed": 0, "skipped": 0, "nativePostgresRequired": true },
+    "firstBrowserPass": { "passed": 221, "failed": 0, "backend": "local_fake" },
+    "finalBrowser": { "passed": 232, "failed": 0, "backend": "local_fake" },
+    "cacheUpgrade": { "passed": 40, "failed": 0, "includesLegacyV3Checks": 7 },
+    "lazyDownloadRecovery": { "passed": 10, "failed": 0 },
+    "productionDependencyAudit": { "knownVulnerabilities": 0, "dependenciesChanged": false },
+    "fullStability": {
+      "passed": true,
+      "requestedSeconds": 900,
+      "durationSeconds": 914.875232292,
+      "rendererQualityCycles": 20,
+      "decorReshuffles": 50,
+      "undoCount": 50,
+      "decorJsonRestored": true,
+      "heapNetMiB": 2.0022621154785156,
+      "heapLimitMiB": 5,
+      "geometriesBefore": 98,
+      "geometriesAfter": 98,
+      "texturesBefore": 5,
+      "texturesAfter": 5,
+      "note": "This is a desktop software-rendering stability check, not a mobile thermal/battery result or a same-FPS performance comparison."
+    },
+    "incompleteShortStability": {
+      "requestedSeconds": 180,
+      "rendererQualityCycles": 11,
+      "decorReshuffles": 0,
+      "countedAsPass": false,
+      "reason": "Insufficient requested time for per-cycle auto-quality stabilization and the full prescribed workload."
+    }
+  },
+  "cleanup": {
+    "managedJobsRunning": 0,
+    "taskChromeProcessesRemaining": 0,
+    "testServersClosed": true,
+    "nativePostgresShutdownVerified": true,
+    "taskProfilesRemoved": true,
+    "browserArchiveAndProbeProfileRemoved": true,
+    "isolatedTestBrowserRetainedForReuse": true,
+    "localEvidenceDirectory": ".local/review-20261105"
+  },
+  "boundaries": {
+    "newRealCloudTestsRun": false,
+    "reason": "Current checkout lacks the historical ignored QA config files and required C public config environment variables.",
+    "cloudResourcesChanged": false,
+    "existingUserDataTouched": false,
+    "migrationsAddedOrReplayed": false,
+    "mergedMain": false,
+    "taggedOrReleased": false,
+    "pushed": false,
+    "humanAcceptancePending": [
+      "Securely restore existing local QA configuration so the assistant can continue real-cloud testing and deployment.",
+      "After deployment: real-device touch, cross-device collaboration, real network/background recovery, audio, email delivery/click-through, heat/battery and final aesthetics."
+    ]
+  }
+}

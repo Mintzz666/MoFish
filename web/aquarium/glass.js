@@ -108,8 +108,12 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
     box('rim-highlight', [w + t, 0.006, 0.006], [0, h + 0.002, z + Math.sign(z) * t * 0.7], glint, 8);
     box('waterline', [w, 0.006, 0.005], [0, tank.waterY, z - Math.sign(z) * 0.005], glint, 5);
   }
-  box('substrate', [w, soil, d], [0, -soil / 2, 0],
-    new THREE.MeshStandardMaterial({ color: '#baac8d', roughness: 0.98 }), 0);
+  // Lower the substrate core below sandHeightAt()'s lowest trough (-0.033)
+  // so it never pierces through the undulating sand mesh as flat patches.
+  const subTop = -0.04;
+  const subHeight = soil + subTop;
+  box('substrate', [w, subHeight, d], [0, subTop - subHeight / 2, 0],
+    new THREE.MeshStandardMaterial({ color: '#c4b698', roughness: 0.96 }), 0);
   box('base-pad', [w + 2 * t + 0.025, 0.035, d + 2 * t + 0.025],
     [0, -soil - t - 0.0175, 0], new THREE.MeshStandardMaterial({ color: '#d6d8cc', roughness: 0.8 }), 0);
 

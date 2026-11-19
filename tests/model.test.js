@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   initial, validate, catchUp, eat, createStorage, makeFish, stageOf, ageDays,
   fishAppearance, decorAppearance, GROWTH, STAGES, STATE_VERSION, LOOK_VERSION,
-  addDecor, removeDecor, reshuffleDecor, updateDecor, clampTransform, canonicalState,
+  addDecor, removeDecor, reshuffleDecor, changeDecorType, updateDecor, clampTransform, canonicalState,
   DECOR_KINDS, DECOR_MAX, hashSeed, mulberry32
 } from '../web/model.js';
 
@@ -271,4 +271,22 @@ test('normalizing an in-range decor rotation preserves its exact cloud value acr
   let restored = original;
   for (let i = 0; i < 10; i++) restored = validate(restored);
   assert.equal(restored.decor[0].rot, 0.1);
+});
+
+test('changeDecorType switches style within the same category while preserving placement and rejecting invalid types', () => {
+  const base = initial(1000);
+  const plant = base.decor.find((d) => d.kind === 'plant');
+  const altType = DECOR_KINDS.plant.types.find((t) => t.id !== plant.type).id;
+  const { state: switched, object } = changeDecorType(base, plant.id, altType, 2000);
+  assert.equal(object.type, altType);
+  assert.equal(object.x, plant.x);
+  assert.equal(object.z, plant.z);
+  assert.equal(object.scale, plant.scale);
+  assert.equal(object.seed, plant.seed);
+  assert.notEqual(canonicalState(switched), canonicalState(base));
+
+  // Cross-kind or unknown type is ignored without mutating state.
+  const { state: ignored } = changeDecorType(switched, plant.id, 'seiryu', 3000);
+  assert.equal(ignored.decor.find((d) => d.id === plant.id).type, altType);
+  assert.equal(canonicalState(ignored), canonicalState(switched));
 });

@@ -1,23 +1,18 @@
-// 体素造景：水草 / 石头 / 沉木，统一用方块拼出来（Minecraft 风格，与体素鱼同一套画风）。
+// 3D 程序化水景造景：自然植物叶片、雕塑感原生石材与流线沉木。
 //
-// 约定：
-//   * 高画质使用 0.033、低画质使用 0.045 世界单位的方块网格，只输出暴露面；
-//   * 顶点色整块着色 + 面明暗，材质统一开 vertexColors；
-//   * 水草的 aSway 属性按高度递增，沿用既有的摆动着色器（整株柔和摆动，但骨子里是方块）。
+// 约束：
+//   * 同一 (kind, type, seed) 在任何设备与画质下完全确定性复现；
+//   * 几何底部严格落在 y = 0，由视图层按沙面高度贴合放置；
+//   * 低画质保持相同轮廓与尺寸边界，仅降低细分面数以减轻渲染负担；
+//   * 水草与沉木携带 aSway 顶点属性，随水流柔和摆动（根部始终固定在沙中）。
 import * as THREE from 'three';
-import { meshVoxels } from './fish.js';
-
-const LOW_VOXEL = 0.045;
-const HIGH_VOXEL = 0.033;
-const voxelForQuality = (quality) => quality === 'low' ? LOW_VOXEL : HIGH_VOXEL;
-const cellsForWorld = (distance, voxel, minimum = 0) => Math.max(minimum, Math.round(distance / voxel));
-const cellsAtBaseQuality = (cells, voxel, minimum = 1) => Math.max(minimum, Math.round(cells * LOW_VOXEL / voxel));
 
 export const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+const TAU = Math.PI * 2;
 
 /** 确定性伪随机（同一 seed 永远同一株草/同一块石头）。 */
 export function mulberry32(seed) {
-  let a = seed >>> 0;
+  let a = (seed >>> 0) || 1;
   return function random() {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
@@ -32,367 +27,846 @@ export function noise3(x, y, z) {
   return s - Math.floor(s);
 }
 
-function shade(colorHex, factor) {
-  return new THREE.Color(colorHex).multiplyScalar(factor);
+/** 平滑确定性三轴波纹噪声（无高频跳变，高/低画质采样同一形态）。 */
+function smoothField(x, y, z, seedOffset = 0) {
+  const a = Math.sin(x * 2.7 + seedOffset) * Math.cos(y * 2.3 - z * 2.1 + seedOffset * 0.7);
+  const b = Math.sin((x + z) * 4.9 - y * 3.8 + seedOffset * 1.3) * 0.5;
+  const c = Math.cos((x - y) * 7.4 + z * 6.2 - seedOffset * 0.9) * 0.25;
+  return (a + b + c) / 1.75;
 }
 
-// Keep deterministic fine-grid sampling, but collect directly into the final low-grid
-// occupancy map: no full high-grid array followed by a second downsample allocation.
-function voxelSink(targetVoxel) {
-  const low = targetVoxel !== HIGH_VOXEL;
-  const list = low ? null : [];
-  const map = low ? new Map() : null;
-  const ratio = HIGH_VOXEL / targetVoxel;
+function createDecorBuilder({ withSway = false } = {}) {
+  const positions = [];
+  const colors = [];
+  const indices = [];
   return {
-    push(v) {
-      if (!low) { list.push(v); return; }
-      const x=Math.round(v.x*ratio),y=Math.round(v.y*ratio),z=Math.round(v.z*ratio);
-      map.set(`${x},${y},${z}`, {x,y,z,color:v.color});
+    push(x, y, z, color) {
+      const idx = positions.length / 3;
+      positions.push(x, y, z);
+      colors.push(color.r, color.g, color.b);
+      return idx;
     },
-    values() { return low ? [...map.values()] : list; }
+    tri(a, b, c) { indices.push(a, b, c); },
+    quad(a, b, c, d) { indices.push(a, b, c, a, c, d); },
+    finalize({ swayMax = 1 } = {}) {
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 1; i < positions.length; i += 3) {
+        if (positions[i] < minY) minY = positions[i];
+        if (positions[i] > maxY) maxY = positions[i];
+      }
+      if (!Number.isFinite(minY)) minY = 0;
+      if (!Number.isFinite(maxY)) maxY = 1;
+      const spanY = Math.max(0.05, maxY - minY);
+      for (let i = 1; i < positions.length; i += 3) {
+        positions[i] -= minY;
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      if (withSway) {
+        const swayAttr = new Float32Array(positions.length / 3);
+        for (let i = 0; i < swayAttr.length; i += 1) {
+          const yNorm = clamp(positions[i * 3 + 1] / spanY, 0, 1);
+          swayAttr[i] = yNorm * swayMax;
+        }
+        geo.setAttribute('aSway', new THREE.BufferAttribute(swayAttr, 1));
+      }
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return geo;
+    }
   };
 }
 
-// ------------------------------------------------------------------ 水草
+/** 构造细长自然叶片（带叶脉折痕与弧度，高画质3列宽、低画质2列宽，边界一致）。 */
+function addBlade(builder, {
+  baseX, baseY = 0, baseZ, height, width, angle, bend, twist = 0, ruffle = 0,
+  segs, hasMidrib, rootColor, tipColor, highlightColor
+}) {
+  const dirX = Math.cos(angle);
+  const dirZ = Math.sin(angle);
+  const cols = hasMidrib ? 3 : 2;
+  const rows = [];
+  const c = new THREE.Color();
 
-function plantVoxels(appearance, targetVoxel = HIGH_VOXEL) {
+  for (let i = 0; i <= segs; i += 1) {
+    const t = i / segs;
+    const arch = Math.pow(t, 1.55) * bend;
+    const cx = baseX + dirX * arch;
+    const cy = baseY + height * (t - 0.14 * Math.pow(t, 2.6) * clamp(bend / Math.max(0.2, height), 0, 1.2));
+    const cz = baseZ + dirZ * arch;
+
+    const curAngle = angle + twist * t;
+    const sideX = -Math.sin(curAngle);
+    const sideZ = Math.cos(curAngle);
+    // 叶宽：叶基略收、中段舒展、叶尖渐收
+    const profile = t < 0.15 ? 0.55 + (t / 0.15) * 0.45 : Math.pow(Math.max(0, 1 - (t - 0.15) / 0.85), 0.72);
+    const halfW = width * 0.5 * Math.max(0.06, profile);
+    const fold = hasMidrib ? halfW * 0.24 : 0;
+    const wave = ruffle ? Math.sin(t * Math.PI * 5) * ruffle * halfW : 0;
+
+    c.copy(rootColor).lerp(tipColor, Math.pow(t, 0.85));
+    const row = [];
+    if (cols === 3) {
+      const leftC = c.clone().multiplyScalar(0.95);
+      const midC = c.clone().lerp(highlightColor, 0.14);
+      const rightC = c.clone().multiplyScalar(1.04);
+      row.push(builder.push(cx - sideX * halfW, cy + fold + wave, cz - sideZ * halfW, leftC));
+      row.push(builder.push(cx, cy - fold * 0.4, cz, midC));
+      row.push(builder.push(cx + sideX * halfW, cy + fold - wave, cz + sideZ * halfW, rightC));
+    } else {
+      row.push(builder.push(cx - sideX * halfW, cy + wave, cz - sideZ * halfW, c));
+      row.push(builder.push(cx + sideX * halfW, cy - wave, cz + sideZ * halfW, c));
+    }
+    rows.push(row);
+  }
+
+  for (let i = 0; i < segs; i += 1) {
+    for (let j = 0; j < cols - 1; j += 1) {
+      builder.quad(rows[i][j], rows[i][j + 1], rows[i + 1][j + 1], rows[i + 1][j]);
+    }
+  }
+}
+
+/** 构造宽叶/心形叶（用于小榕、红松尾小叶）。 */
+function addBroadLeaf(builder, {
+  origin, dir, up, length, width, cup = 0.18, droop = 0.2,
+  lenSegs, hasMidrib, baseColor, tipColor, veinColor
+}) {
+  const fwd = dir.clone().normalize();
+  const side = new THREE.Vector3().crossVectors(fwd, up);
+  if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+  side.normalize();
+  const normal = new THREE.Vector3().crossVectors(side, fwd).normalize();
+
+  const cols = hasMidrib ? 3 : 2;
+  const rows = [];
+  const c = new THREE.Color();
+  const p = new THREE.Vector3();
+
+  for (let i = 0; i <= lenSegs; i += 1) {
+    const t = i / lenSegs;
+    // 卵形/心形宽叶包络
+    const widthProfile = Math.sin(Math.pow(t, 0.72) * Math.PI);
+    const halfW = width * 0.5 * Math.max(0.05, widthProfile);
+    const archY = Math.sin(t * Math.PI * 0.75) * length * 0.12 - t * t * length * droop;
+    const dist = t * length;
+    p.copy(origin).addScaledVector(fwd, dist).addScaledVector(normal, archY);
+
+    c.copy(baseColor).lerp(tipColor, Math.pow(t, 0.9));
+    const lift = halfW * cup;
+    const row = [];
+    if (cols === 3) {
+      row.push(builder.push(
+        p.x - side.x * halfW + normal.x * lift,
+        p.y - side.y * halfW + normal.y * lift,
+        p.z - side.z * halfW + normal.z * lift,
+        c.clone().multiplyScalar(0.95)
+      ));
+      row.push(builder.push(
+        p.x - normal.x * lift * 0.3,
+        p.y - normal.y * lift * 0.3,
+        p.z - normal.z * lift * 0.3,
+        c.clone().lerp(veinColor, 0.22)
+      ));
+      row.push(builder.push(
+        p.x + side.x * halfW + normal.x * lift,
+        p.y + side.y * halfW + normal.y * lift,
+        p.z + side.z * halfW + normal.z * lift,
+        c.clone().multiplyScalar(1.04)
+      ));
+    } else {
+      row.push(builder.push(p.x - side.x * halfW, p.y - side.y * halfW, p.z - side.z * halfW, c));
+      row.push(builder.push(p.x + side.x * halfW, p.y + side.y * halfW, p.z + side.z * halfW, c));
+    }
+    rows.push(row);
+  }
+
+  for (let i = 0; i < lenSegs; i += 1) {
+    for (let j = 0; j < cols - 1; j += 1) {
+      builder.quad(rows[i][j], rows[i][j + 1], rows[i + 1][j + 1], rows[i + 1][j]);
+    }
+  }
+}
+
+/** 构造平滑渐变圆管（用于水草茎干、沉木枝干与根系）。 */
+function addTaperedTube(builder, points, radii, radialSegs, colorFn, barkAmp = 0, seedOffset = 0) {
+  const rings = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  const altUp = new THREE.Vector3(0, 0, 1);
+  const tangent = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const binorm = new THREE.Vector3();
+
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i];
+    const prev = points[Math.max(0, i - 1)];
+    const next = points[Math.min(points.length - 1, i + 1)];
+    tangent.subVectors(next, prev);
+    if (tangent.lengthSq() < 1e-8) tangent.set(0, 1, 0);
+    else tangent.normalize();
+    const ref = Math.abs(tangent.dot(up)) > 0.92 ? altUp : up;
+    side.crossVectors(tangent, ref).normalize();
+    binorm.crossVectors(tangent, side).normalize();
+
+    const t = points.length <= 1 ? 0 : i / (points.length - 1);
+    const rBase = radii[i];
+    const ring = [];
+    for (let s = 0; s < radialSegs; s += 1) {
+      const ang = (s / radialSegs) * TAU;
+      const ridge = barkAmp ? 1 + Math.sin(ang * 3 + t * 5 + seedOffset) * barkAmp : 1;
+      const r = rBase * ridge;
+      const ca = Math.cos(ang) * r;
+      const sa = Math.sin(ang) * r;
+      const vx = p.x + side.x * ca + binorm.x * sa;
+      const vy = p.y + side.y * ca + binorm.y * sa;
+      const vz = p.z + side.z * ca + binorm.z * sa;
+      ring.push(builder.push(vx, vy, vz, colorFn(t, ang)));
+    }
+    rings.push(ring);
+  }
+
+  for (let i = 0; i < rings.length - 1; i += 1) {
+    for (let s = 0; s < radialSegs; s += 1) {
+      const sNext = (s + 1) % radialSegs;
+      builder.quad(rings[i][s], rings[i][sNext], rings[i + 1][sNext], rings[i + 1][s]);
+    }
+  }
+
+  // 末端柔和封顶
+  const tip = points[points.length - 1];
+  const tipIdx = builder.push(tip.x, tip.y, tip.z, colorFn(1, 0));
+  const last = rings[rings.length - 1];
+  for (let s = 0; s < radialSegs; s += 1) {
+    builder.tri(last[s], last[(s + 1) % radialSegs], tipIdx);
+  }
+}
+
+/** 从细分二十面体生成有机雕塑块（用于苔球与五类自然石材）。 */
+function addDisplacedRockBlob(builder, {
+  center, rx, ry, rz, detail, deformFn, colorFn, flattenBottom = 0.25
+}) {
+  const baseGeo = new THREE.IcosahedronGeometry(1, detail);
+  const pos = baseGeo.getAttribute('position');
+  // 去重共享顶点以保持索引紧凑与法线平滑
+  const map = new Map();
+  const remap = [];
+  const tmpColor = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const ux = pos.getX(i);
+    const uy = pos.getY(i);
+    const uz = pos.getZ(i);
+    const key = `${Math.round(ux * 1e4)},${Math.round(uy * 1e4)},${Math.round(uz * 1e4)}`;
+    let idx = map.get(key);
+    if (idx === undefined) {
+      const disp = deformFn(ux, uy, uz);
+      let px = ux * rx * disp;
+      let py = uy * ry * disp;
+      let pz = uz * rz * disp;
+      // 底部微微压平，自然坐落于沙面
+      if (py < -ry * (1 - flattenBottom)) {
+        py = -ry * (1 - flattenBottom) + (py + ry * (1 - flattenBottom)) * 0.22;
+      }
+      tmpColor.copy(colorFn(ux, uy, uz, disp));
+      idx = builder.push(center.x + px, center.y + py, center.z + pz, tmpColor);
+      map.set(key, idx);
+    }
+    remap.push(idx);
+  }
+  for (let i = 0; i < remap.length; i += 3) {
+    builder.tri(remap[i], remap[i + 1], remap[i + 2]);
+  }
+  baseGeo.dispose();
+}
+
+// ------------------------------------------------------------------ 水草（6 类）
+
+export function buildPlantGeometry(appearance, quality = 'high') {
   const { typeId, params, color, highlight, shade: dark } = appearance;
+  const high = quality !== 'low';
   const rnd = mulberry32(appearance.seed);
-  const colorRnd = mulberry32((appearance.seed ^ 0xa511e9b3) >>> 0);
-  const voxel = HIGH_VOXEL;
-  const voxelMap = new Map();
-  const renderRatio = HIGH_VOXEL / targetVoxel;
-  const H = Math.max(2, cellsForWorld(params.height || 0.6, voxel));
-  const pick = (t) => (colorRnd() < t ? highlight : colorRnd() < 0.25 ? dark : color);
-  const add = (x, y, z, voxelColor) => {
-    const voxel = { x: Math.round(x), y: Math.max(0, Math.round(y)), z: Math.round(z), color: voxelColor };
-    voxel.x=Math.round(voxel.x*renderRatio); voxel.y=Math.round(voxel.y*renderRatio); voxel.z=Math.round(voxel.z*renderRatio);
-    voxelMap.set([voxel.x, voxel.y, voxel.z].join(','), voxel);
-  };
-  const count = (value, minimum = 1) => {
-    const total = Math.max(minimum, Math.round(value || minimum));
-    return total;
-  };
-  const spreadCells = Math.max(1, (params.spread || 0.08) / voxel);
+  const builder = createDecorBuilder({ withSway: true });
+
+  const baseCol = new THREE.Color(color);
+  const darkCol = new THREE.Color(dark);
+  const hiCol = new THREE.Color(highlight);
+  const H = params.height || 0.6;
+  const spread = params.spread || 0.1;
 
   switch (typeId) {
     case 'vallis': {
-      const blades = count(params.blades || 9, 4);
-      const bendCells = Math.max(0.5, (params.bend || 0.18) / voxel);
-      const bladeWidth = Math.max(1, Math.round((params.width || LOW_VOXEL) / voxel * 1.6));
+      // 细叶苦草：成丛柔韧飘逸长带叶，根深尖亮，自然微弯舒展
+      const blades = Math.max(14, Math.round(params.blades || 18));
+      const baseW = Math.max(0.044, (params.width || 0.052) * 1.28);
+      const bendBase = Math.max(0.24, (params.bend || 0.28) * 1.35);
+      const segs = high ? 9 : 4;
       for (let b = 0; b < blades; b += 1) {
-        const bx = Math.round((rnd() - 0.5) * spreadCells * 1.5);
-        const bz = Math.round((rnd() - 0.5) * spreadCells * 1.5);
-        const h = b === 0 ? H : Math.max(3, Math.round(H * (0.62 + rnd() * 0.34)));
-        const leanX = (rnd() - 0.5) * bendCells * 0.5;
-        const leanZ = (rnd() - 0.5) * bendCells * 0.5;
-        for (let y = 0; y < h; y += 1) {
-          const t = h <= 1 ? 0 : y / (h - 1);
-          const curve = Math.sin(t * Math.PI * 0.5);
-          const x = bx + Math.round(leanX * curve);
-          const z = bz + Math.round(leanZ * curve);
-          const width = t > 0.82 ? 1 : bladeWidth;
-          for (let side = 0; side < width; side += 1) {
-            add(x + side, y, z, shade(pick(0.3), 0.85 + t * 0.3));
-          }
-        }
-      }
-      break;
-    }
-    case 'anubias': {
-      const leaves = count(params.leaves || 7, 3);
-      const width = Math.max(2, cellsForWorld(params.width || 0.1, voxel));
-      const petioleY = Math.max(1, Math.round(H * 0.18));
-      const bendCells = Math.max(0.5, (params.bend || 0.3) / voxel) * 0.12;
-      for (let y = 0; y <= petioleY; y += 1) add(0, y, 0, shade(color, 0.88));
-      for (let l = 0; l < leaves; l += 1) {
-        const ang = (l / leaves) * Math.PI * 2 + rnd() * 0.4;
-        const len = Math.max(3, Math.round(spreadCells * (1.8 + rnd() * 0.6)));
-        const tipY = l === 0 ? H - 1 : Math.min(H - 1, Math.round(H * (0.7 + rnd() * 0.28)));
-        const perpX = -Math.sin(ang), perpZ = Math.cos(ang);
-        for (let k = 1; k <= len; k += 1) {
-          const t = k / len;
-          const curve = Math.sin(t * Math.PI) * bendCells;
-          const centerX = Math.cos(ang) * k + perpX * curve;
-          const centerZ = Math.sin(ang) * k + perpZ * curve;
-          const y = Math.round(petioleY + (tipY - petioleY) * t);
-          const taper = Math.sin(t * Math.PI);
-          const halfWidth = Math.floor(((width - 1) * taper) / 2);
-          for (let side = -halfWidth; side <= halfWidth; side += 1) {
-            add(centerX + perpX * side, y, centerZ + perpZ * side, pick(0.35));
-          }
-        }
-      }
-      break;
-    }
-    case 'rotala': {
-      const stems = count(params.stems || 6, 2);
-      const leafBudget = count(params.leaves || 12, 4);
-      const leavesPerStem = Math.max(2, Math.round(leafBudget / stems));
-      const leafLength = Math.max(1, Math.round((params.width || LOW_VOXEL) / voxel * 1.5));
-      const bendCells = Math.max(0.5, (params.bend || 0.1) / voxel) * 0.12;
-      for (let s = 0; s < stems; s += 1) {
-        const angle = rnd() * Math.PI * 2;
-        const radius = rnd() * spreadCells;
-        const bx = Math.round(Math.cos(angle) * radius);
-        const bz = Math.round(Math.sin(angle) * radius);
-        const h = s === 0 ? H : Math.max(3, Math.round(H * (0.78 + rnd() * 0.2)));
-        for (let y = 0; y < h; y += 1) {
-          const t = h <= 1 ? 0 : y / (h - 1);
-          const curve = Math.sin(t * Math.PI) * bendCells;
-          const x = bx + Math.round(Math.cos(angle + Math.PI / 2) * curve);
-          const z = bz + Math.round(Math.sin(angle + Math.PI / 2) * curve);
-          const stemColor = y === h - 1 ? shade(highlight, 1.04) : shade(color, 0.9 + t * 0.2);
-          add(x, y, z, stemColor);
-        }
-        for (let pair = 0; pair < leavesPerStem; pair += 1) {
-          const y = Math.max(1, Math.round(((pair + 1) / (leavesPerStem + 1)) * (h - 1)));
-          const t = y / Math.max(1, h - 1);
-          const curve = Math.sin(t * Math.PI) * bendCells;
-          const x = bx + Math.round(Math.cos(angle + Math.PI / 2) * curve);
-          const z = bz + Math.round(Math.sin(angle + Math.PI / 2) * curve);
-          const leafColor = shade(highlight, 0.86 + t * 0.2);
-          for (const side of [-1, 1]) {
-            for (let k = 0; k <= leafLength; k += 1) {
-              const leafX = x + Math.round(Math.cos(angle + Math.PI / 2) * side * k);
-              const leafZ = z + Math.round(Math.sin(angle + Math.PI / 2) * side * k);
-              add(leafX, y + Math.round(k * 0.18), leafZ, leafColor);
-            }
-          }
-        }
-      }
-      break;
-    }
-    case 'moss': {
-      const blobs = count(params.blobs || 5, 2);
-      const radius = Math.max(2, cellsForWorld(params.width || 0.1, voxel));
-      const clusterSpread = Math.max(0.5, spreadCells * 0.35);
-      for (let b = 0; b < blobs; b += 1) {
-        const angle = rnd() * Math.PI * 2;
-        const centerRadius = rnd() * clusterSpread;
-        const cx = Math.round(Math.cos(angle) * centerRadius);
-        const cz = Math.round(Math.sin(angle) * centerRadius);
-        const height = b === 0 ? H : Math.max(2, Math.round(H * (0.72 + rnd() * 0.24)));
-        const rx = Math.max(1, radius - (b % 2));
-        for (let x = -rx; x <= rx; x += 1) {
-          for (let y = 0; y < height; y += 1) {
-            for (let z = -rx; z <= rx; z += 1) {
-              const ny = height <= 1 ? 0 : (y / (height - 1)) * 2 - 1;
-              if ((x * x) / (rx * rx) + (z * z) / (rx * rx) + ny * ny > 1.12) continue;
-              add(cx + x, y, cz + z, pick(0.3));
-            }
-          }
-        }
-      }
-      break;
-    }
-    case 'fern': {
-      const fronds = count(params.fronds || 8, 4);
-      const pairsPerFrond = count(Math.round((params.leaves || 8) / 2), 2);
-      const leafletLength = Math.max(1, Math.round((params.width || LOW_VOXEL) / voxel * 1.5));
-      const bendCells = Math.max(0.5, (params.bend || 0.3) / voxel) * 0.1;
-      for (let f = 0; f < fronds; f += 1) {
-        const ang = (f / fronds) * Math.PI * 2 + rnd() * 0.3;
-        const len = f === 0 ? H : Math.max(3, Math.round(H * (0.78 + rnd() * 0.18)));
-        const baseX = Math.round((rnd() - 0.5) * spreadCells * 0.8);
-        const baseZ = Math.round((rnd() - 0.5) * spreadCells * 0.8);
-        for (let k = 0; k < len; k += 1) {
-          const t = len <= 1 ? 0 : k / (len - 1);
-          const curve = Math.sin(t * Math.PI * 0.5) * bendCells;
-          const axisReach = cellsAtBaseQuality(2, voxel, 1);
-          const x = baseX + Math.round(Math.cos(ang) * t * axisReach + Math.cos(ang + Math.PI / 2) * curve);
-          const z = baseZ + Math.round(Math.sin(ang) * t * axisReach + Math.sin(ang + Math.PI / 2) * curve);
-          const y = k;
-          add(x, y, z, shade(color, 0.9 + t * 0.2));
-        }
-        for (let pair = 0; pair < pairsPerFrond; pair += 1) {
-          const t = (pair + 1) / (pairsPerFrond + 1);
-          const k = Math.min(len - 1, Math.max(0, Math.round(t * (len - 1))));
-          const curve = Math.sin(t * Math.PI * 0.5) * bendCells;
-          const axisReach = cellsAtBaseQuality(2, voxel, 1);
-          const axisX = baseX + Math.round(Math.cos(ang) * t * axisReach + Math.cos(ang + Math.PI / 2) * curve);
-          const axisZ = baseZ + Math.round(Math.sin(ang) * t * axisReach + Math.sin(ang + Math.PI / 2) * curve);
-          const length = Math.max(1, Math.round(leafletLength * (1 - t * 0.65)));
-          for (const side of [-1, 1]) {
-            for (let j = 0; j <= length; j += 1) {
-              const x = axisX + Math.round(Math.cos(ang + Math.PI / 2) * side * j);
-              const z = axisZ + Math.round(Math.sin(ang + Math.PI / 2) * side * j);
-              add(x, Math.max(0, k - Math.round(j * 0.18)), z, pick(0.3));
-            }
-          }
-        }
-      }
-      break;
-    }
-    case 'carpet':
-    default: {
-      const spread = Math.max(2, Math.round(spreadCells * 0.42));
-      const rz = Math.max(2, Math.round(spread * 0.72));
-      const centers = [];
-      for (let c = 0; c < 3; c += 1) {
-        const angle = (c / 3) * Math.PI * 2 + rnd() * 0.2;
-        centers.push({
-          x: Math.round(Math.cos(angle) * spread * 0.35),
-          z: Math.round(Math.sin(angle) * spread * 0.35)
+        const ang = (b / blades) * TAU + (rnd() - 0.5) * 0.45;
+        const r = (b === 0 ? 0.12 : 0.18 + rnd() * 0.9) * spread * 1.05;
+        const h = b === 0 ? H : H * (0.56 + rnd() * 0.42);
+        const w = baseW * (0.8 + rnd() * 0.38);
+        const bend = bendBase * (0.68 + rnd() * 0.85) * (h / H);
+        const twist = (rnd() - 0.5) * 1.35;
+        const tone = 0.92 + rnd() * 0.22;
+        addBlade(builder, {
+          baseX: Math.cos(ang) * r,
+          baseZ: Math.sin(ang) * r,
+          height: h,
+          width: w,
+          angle: ang + (rnd() - 0.5) * 0.55,
+          bend,
+          twist,
+          segs,
+          hasMidrib: high,
+          rootColor: darkCol.clone().multiplyScalar(tone * 0.95),
+          tipColor: baseCol.clone().lerp(hiCol, 0.62).multiplyScalar(tone),
+          highlightColor: hiCol
         });
       }
-      const ground = new Map();
-      for (const center of centers) {
-        for (let x = -spread; x <= spread; x += 1) {
-          for (let z = -rz; z <= rz; z += 1) {
-            if ((x * x) / (spread * spread) + (z * z) / (rz * rz) > 1.15) continue;
-            const gx = center.x + x, gz = center.z + z;
-            ground.set([gx, gz].join(','), { x: gx, z: gz });
-          }
+      break;
+    }
+
+    case 'anubias': {
+      // 小榕：贴沙匍匐根茎 + 舒展弧形叶柄 + 饱满厚实心形阔叶
+      const leaves = Math.max(6, Math.round(params.leaves || 8));
+      const leafW = Math.max(0.11, (params.width || 0.125) * 1.25);
+      const leafLen = leafW * 1.48;
+      const stemSegs = high ? 5 : 3;
+      const radialSegs = high ? 5 : 3;
+      const lenSegs = high ? 5 : 3;
+      const stemCol = darkCol.clone().multiplyScalar(0.84);
+      const up = new THREE.Vector3(0, 1, 0);
+
+      // 根茎贴地微弯
+      const rhizoLen = spread * 1.1;
+      const rhizoPts = [
+        new THREE.Vector3(-rhizoLen * 0.5, 0.025, 0),
+        new THREE.Vector3(0, 0.032, 0.015),
+        new THREE.Vector3(rhizoLen * 0.5, 0.025, -0.01)
+      ];
+      addTaperedTube(builder, rhizoPts, [0.022, 0.026, 0.018], radialSegs, () => stemCol);
+
+      for (let l = 0; l < leaves; l += 1) {
+        const ang = (l / leaves) * TAU + (rnd() - 0.5) * 0.35;
+        const tStem = (l / Math.max(1, leaves - 1)) - 0.5;
+        const bx = tStem * rhizoLen * 0.72 + (rnd() - 0.5) * 0.03;
+        const bz = (rnd() - 0.5) * 0.04;
+        const h = l === 0 ? H * 0.92 : H * (0.58 + rnd() * 0.38);
+        const reach = spread * (0.95 + rnd() * 0.65);
+        const pts = [];
+        for (let s = 0; s <= stemSegs; s += 1) {
+          const u = s / stemSegs;
+          pts.push(new THREE.Vector3(
+            bx + Math.cos(ang) * reach * Math.pow(u, 1.25),
+            0.025 + h * Math.sin(u * Math.PI * 0.5),
+            bz + Math.sin(ang) * reach * Math.pow(u, 1.25)
+          ));
         }
+        addTaperedTube(builder, pts, pts.map((_, idx) => 0.011 - idx * 0.001), radialSegs, () => stemCol);
+
+        const tip = pts[pts.length - 1];
+        const dir = new THREE.Vector3(Math.cos(ang), 0.32 - rnd() * 0.24, Math.sin(ang)).normalize();
+        const scale = 0.82 + rnd() * 0.34;
+        const tone = 0.9 + rnd() * 0.18;
+        addBroadLeaf(builder, {
+          origin: tip,
+          dir,
+          up,
+          length: leafLen * scale,
+          width: leafW * scale,
+          cup: 0.24,
+          droop: 0.22,
+          lenSegs,
+          hasMidrib: high,
+          baseColor: darkCol.clone().lerp(baseCol, 0.55).multiplyScalar(tone),
+          tipColor: baseCol.clone().lerp(hiCol, 0.45).multiplyScalar(tone),
+          veinColor: hiCol
+        });
       }
-      const cells = [...ground.values()].sort((a, b) => {
-        const da = Math.min(...centers.map(c => (a.x - c.x) ** 2 + (a.z - c.z) ** 2));
-        const db = Math.min(...centers.map(c => (b.x - c.x) ** 2 + (b.z - c.z) ** 2));
-        return da - db || a.x - b.x || a.z - b.z;
-      });
-      const widthFactor = clamp(0.8 + ((params.width || 0.01) / voxel) * 0.6, 0.85, 1.2);
-      const needleTotal = Math.max(1, Math.round((params.needles || 48) * widthFactor));
-      const needleCount = needleTotal;
-      const tuftWidth = (params.width || 0.01) / voxel;
-      for (const cell of cells) add(cell.x, 0, cell.z, shade(pick(0.25), 0.9));
-      for (let n = 0; n < Math.min(needleCount, cells.length); n += 1) {
-        const { x, z } = cells[n];
-        const height = n === 0 ? H : 1 + Math.round(rnd() * (H - 1));
-        for (let y = 1; y < height; y += 1) {
-          add(x, y, z, shade(pick(0.25), 0.9 + y * 0.08));
-          if (tuftWidth > 0.28 && y === 1 && rnd() < tuftWidth - 0.2) {
-            add(x + (n % 2 ? 1 : -1), y, z, shade(pick(0.25), 0.9 + y * 0.08));
+      break;
+    }
+
+    case 'rotala': {
+      // 红松尾：纤细摇曳群生细茎，下部翠绿、顶梢染上暖绯红/琥珀粉晕
+      const stems = Math.max(5, Math.round(params.stems || 6));
+      const pairsPerStem = Math.max(5, Math.round((params.leaves || 16) * 0.45));
+      const leafLen = Math.max(0.065, (params.width || 0.042) * 1.9);
+      const leafW = leafLen * 0.48;
+      const stemSteps = high ? 7 : 4;
+      const radial = high ? 5 : 3;
+      const leafSegs = high ? 3 : 2;
+      const oliveBase = new THREE.Color('#4f7c54');
+      const warmCrown = baseCol.clone().lerp(new THREE.Color('#de7c68'), 0.45);
+      const warmTip = hiCol.clone().lerp(new THREE.Color('#f4a88a'), 0.42);
+      const up = new THREE.Vector3(0, 1, 0);
+
+      for (let s = 0; s < stems; s += 1) {
+        const ang = (s / stems) * TAU + rnd() * 0.4;
+        const r = (s === 0 ? 0.15 : 0.3 + rnd() * 0.75) * spread * 1.15;
+        const bx = Math.cos(ang) * r;
+        const bz = Math.sin(ang) * r;
+        const h = s === 0 ? H : H * (0.68 + rnd() * 0.30);
+        const lean = (params.bend || 0.14) * (0.7 + rnd() * 0.8);
+        const leanAng = ang + (rnd() - 0.5) * 0.7;
+
+        const pts = [];
+        for (let k = 0; k <= stemSteps; k += 1) {
+          const t = k / stemSteps;
+          const swayX = Math.cos(leanAng) * lean * Math.sin(t * Math.PI * 0.65);
+          const swayZ = Math.sin(leanAng) * lean * Math.sin(t * Math.PI * 0.65);
+          pts.push(new THREE.Vector3(bx + swayX, t * h, bz + swayZ));
+        }
+        addTaperedTube(
+          builder, pts,
+          pts.map((_, idx) => 0.0095 * (1 - (idx / stemSteps) * 0.35)),
+          radial,
+          (t) => oliveBase.clone().lerp(warmCrown, Math.pow(t, 1.1))
+        );
+
+        for (let pIdx = 1; pIdx <= pairsPerStem; pIdx += 1) {
+          const t = (pIdx + 0.1) / (pairsPerStem + 0.6);
+          const swayX = Math.cos(leanAng) * lean * Math.sin(t * Math.PI * 0.65);
+          const swayZ = Math.sin(leanAng) * lean * Math.sin(t * Math.PI * 0.65);
+          const node = new THREE.Vector3(bx + swayX, t * h, bz + swayZ);
+          const whorl = pIdx * 1.15 + s * 0.7;
+          const leafScale = 0.72 + Math.sin(t * Math.PI * 0.85) * 0.38;
+          const cBase = oliveBase.clone().lerp(warmCrown, Math.pow(t, 1.15));
+          const cTip = oliveBase.clone().lerp(warmTip, Math.pow(t, 0.95));
+          for (const side of [0, Math.PI, Math.PI * 0.5]) {
+            const dir = new THREE.Vector3(
+              Math.cos(whorl + side),
+              0.22 + t * 0.25,
+              Math.sin(whorl + side)
+            ).normalize();
+            addBroadLeaf(builder, {
+              origin: node,
+              dir,
+              up,
+              length: leafLen * leafScale,
+              width: leafW * leafScale,
+              cup: 0.14,
+              droop: 0.18,
+              lenSegs: leafSegs,
+              hasMidrib: false,
+              baseColor: cBase,
+              tipColor: cTip,
+              veinColor: cTip
+            });
           }
         }
       }
       break;
     }
-  }
-  const voxels = [...voxelMap.values()];
-  const maxY = Math.max(1, ...voxels.map((v) => v.y));
-  return { voxels, maxY };
-}
 
-// ------------------------------------------------------------------ 石头
-
-function rockVoxels(appearance, targetVoxel = HIGH_VOXEL) {
-  const { shape, params, color, highlight, shade: dark } = appearance;
-  const rnd = mulberry32(appearance.seed);
-  const voxel = HIGH_VOXEL;
-  const voxels = voxelSink(targetVoxel);
-  const size = params.size || 0.28;
-  const rx = Math.max(2, Math.round(size / voxel / 2));
-  const ry = Math.max(1, Math.round(rx * (shape === 'layered' ? 0.5 : shape === 'blocky' ? 0.85 : 0.72)));
-  const rz = Math.max(2, Math.round(rx * (0.75 + rnd() * 0.35)));
-  const seedX = rnd() * 10;
-  const noiseScale = voxel / LOW_VOXEL;
-
-  for (let x = -rx; x <= rx; x += 1) {
-    for (let y = 0; y <= ry * 2; y += 1) {
-      for (let z = -rz; z <= rz; z += 1) {
-        const nx = x / rx;
-        const ny = (y - ry) / (ry * 0.9);
-        const nz = z / rz;
-        const d = nx * nx + ny * ny * (shape === 'layered' ? 2.2 : 1.1) + nz * nz;
-        const jitter = noise3(x * 0.7 * noiseScale + seedX, y * 0.9 * noiseScale, z * 0.6 * noiseScale) * 0.35;
-        if (d > 1 + jitter - 0.15) continue;
-        // 层理/孔隙：随机挖掉少量方块
-        if ((shape === 'porous' || shape === 'layered') && rnd() < 0.12) continue;
-        if (y === 0) continue;
-        const tone = 0.86 + (y / (ry * 2)) * 0.22 + (rnd() - 0.5) * 0.1;
-        voxels.push({ x, y: y - 1, z, color: rnd() < 0.18 ? dark : shade(color, tone) });
-        if (rnd() < 0.03) voxels.push({ x, y: y, z, color: shade(highlight, 0.95) });
+    case 'moss': {
+      // 苔球：柔润丝绒质感的自然青苔簇团
+      const blobs = Math.max(4, Math.round(params.blobs || 5));
+      const baseR = Math.max(0.11, (params.width || 0.12) * 1.15);
+      const detail = high ? 2 : 1;
+      for (let b = 0; b < blobs; b += 1) {
+        const ang = (b / blobs) * TAU + rnd() * 0.5;
+        const dist = b === 0 ? 0 : (0.35 + rnd() * 0.55) * baseR * 1.45;
+        const rx = baseR * (b === 0 ? 1.05 : 0.62 + rnd() * 0.38);
+        const ry = (b === 0 ? H * 0.62 : H * (0.42 + rnd() * 0.26));
+        const rz = rx * (0.85 + rnd() * 0.28);
+        const seedOff = rnd() * 20;
+        const tone = 0.9 + rnd() * 0.18;
+        addDisplacedRockBlob(builder, {
+          center: new THREE.Vector3(Math.cos(ang) * dist, ry * 0.72, Math.sin(ang) * dist),
+          rx, ry, rz,
+          detail,
+          flattenBottom: 0.35,
+          deformFn: (ux, uy, uz) => 0.92 + smoothField(ux * 1.9, uy * 1.9, uz * 1.9, seedOff) * 0.16,
+          colorFn: (ux, uy, uz, disp) => {
+            const top = clamp((uy + 0.55) / 1.55, 0, 1);
+            const c = darkCol.clone().lerp(baseCol, top).lerp(hiCol, clamp((disp - 0.92) * 3.2, 0, 0.55));
+            return c.multiplyScalar(tone);
+          }
+        });
       }
+      break;
+    }
+
+    case 'fern': {
+      // 铁皇冠：深森翠绿的拱形波浪宽叶簇，像真实的爪哇铁皇冠
+      const fronds = Math.max(7, Math.round(params.fronds || 9));
+      const frondW = Math.max(0.085, (params.width || 0.075) * 1.45);
+      const bendBase = Math.max(0.22, params.bend || 0.42);
+      const segs = high ? 8 : 4;
+      for (let f = 0; f < fronds; f += 1) {
+        const ang = (f / fronds) * TAU + (rnd() - 0.5) * 0.35;
+        const r = (f === 0 ? 0.1 : 0.18 + rnd() * 0.65) * spread * 0.85;
+        const h = f === 0 ? H : H * (0.64 + rnd() * 0.34);
+        const w = frondW * (0.8 + rnd() * 0.36);
+        const bend = bendBase * (0.72 + rnd() * 0.62) * (h / H);
+        const tone = 0.88 + rnd() * 0.2;
+        addBlade(builder, {
+          baseX: Math.cos(ang) * r,
+          baseZ: Math.sin(ang) * r,
+          height: h,
+          width: w,
+          angle: ang,
+          bend,
+          twist: (rnd() - 0.5) * 0.55,
+          ruffle: 0.24,
+          segs,
+          hasMidrib: high,
+          rootColor: darkCol.clone().multiplyScalar(tone * 0.88),
+          tipColor: baseCol.clone().lerp(hiCol, 0.36).multiplyScalar(tone),
+          highlightColor: hiCol
+        });
+      }
+      break;
+    }
+
+    case 'carpet':
+    default: {
+      // 牛毛毡：柔密轻盈的鲜翠前景微风草甸
+      const tufts = Math.max(48, Math.round((params.needles || 60) * 1.0));
+      const bladeW = Math.max(0.02, (params.width || 0.013) * 1.9);
+      const radius = Math.max(0.24, spread * 0.9);
+      const segs = high ? 4 : 2;
+      const freshBase = baseCol.clone().offsetHSL(0, 0.08, 0.06);
+      const freshTip = hiCol.clone().offsetHSL(-0.02, 0.1, 0.08);
+      for (let n = 0; n < tufts; n += 1) {
+        const ang = rnd() * TAU;
+        const r = Math.sqrt(rnd()) * radius;
+        const h = n === 0 ? H : H * (0.58 + rnd() * 0.42);
+        const bend = (0.045 + rnd() * 0.09) * (h / H);
+        const tone = 0.94 + rnd() * 0.18;
+        addBlade(builder, {
+          baseX: Math.cos(ang) * r,
+          baseZ: Math.sin(ang) * r * 0.78,
+          height: h,
+          width: bladeW,
+          angle: ang + (rnd() - 0.5) * 0.9,
+          bend,
+          segs,
+          hasMidrib: false,
+          rootColor: freshBase.clone().multiplyScalar(tone * 0.88),
+          tipColor: freshBase.clone().lerp(freshTip, 0.65).multiplyScalar(tone),
+          highlightColor: freshTip
+        });
+      }
+      break;
     }
   }
-  return { voxels: voxels.values(), maxY: ry * 2 };
+
+  return builder.finalize({ swayMax: 1 });
 }
 
-// ------------------------------------------------------------------ 沉木
-
-function woodVoxels(appearance, targetVoxel = HIGH_VOXEL) {
-  const { typeId, params, color, highlight, shade: dark } = appearance;
-  const rnd = mulberry32(appearance.seed);
-  const voxel = HIGH_VOXEL;
-  const voxels = voxelSink(targetVoxel);
-  const H = Math.max(3, cellsForWorld(params.height || 0.6, voxel));
-  const baseCells = (cells, minimum = 1) => cellsAtBaseQuality(cells, voxel, minimum);
-  const addBranch = (x0, y0, z0, len, dx, dy, dz, thick) => {
-    for (let i = 0; i < len; i += 1) {
-      const x = Math.round(x0 + dx * i);
-      const y = Math.round(y0 + dy * i);
-      const z = Math.round(z0 + dz * i);
-      for (let a = 0; a < thick; a += 1) {
-        for (let b = 0; b < thick; b += 1) {
-          voxels.push({
-            x: x + a, y: y + (rnd() < 0.2 ? 1 : 0), z: z + b,
-            color: rnd() < 0.15 ? dark : shade(color, 0.9 + rnd() * 0.18)
-          });
-        }
-      }
-    }
-  };
-  if (typeId === 'stump') {
-    // 树桩：粗干 + 放射状根盘
-    const trunk = Math.max(3, Math.round(H * 0.5));
-    addBranch(0, 0, 0, trunk, 0, 1, 0, baseCells(3, 2));
-    for (let r = 0; r < 5; r += 1) {
-      const ang = (r / 5) * Math.PI * 2 + rnd();
-      const rootOffset = baseCells(1);
-      addBranch(rootOffset, 0, rootOffset, baseCells(3), Math.cos(ang), 0.05, Math.sin(ang), 1);
-    }
-    voxels.push({ x: 0, y: trunk, z: 0, color: shade(highlight, 0.9) });
-    voxels.push({ x: 1, y: trunk, z: 1, color: shade(highlight, 0.85) });
-  } else {
-    // 沉木枝：弯曲主干 + 分叉
-    const len = Math.max(baseCells(5), H);
-    for (let i = 0; i < len; i += 1) {
-      const t = i / len;
-      const x = Math.round(Math.sin(t * 2.4 + rnd() * 0.1) * baseCells(2));
-      const y = Math.round(t * H * 0.7);
-      addBranch(x, y, 0, 1, 0, 1, 0, i < len * 0.7 ? baseCells(2) : 1);
-      if (i === Math.round(len * 0.4) || i === Math.round(len * 0.62)) {
-        const dir = rnd() < 0.5 ? 1 : -1;
-        addBranch(x, y, 0, baseCells(Math.round(3 + rnd() * 2)), 0.7 * dir, 0.5, 0.2 * dir, 1);
-      }
-    }
-  }
-  const rendered = voxels.values();
-  const maxY = Math.max(1, ...rendered.map((v) => v.y));
-  return { voxels: rendered, maxY };
-}
-
-// ------------------------------------------------------------------ 组装
-
-export function buildPlantGeometry(appearance, quality = 'high') {
-  const voxel = voxelForQuality(quality);
-  const source = plantVoxels(appearance, voxel);
-  const voxels = source.voxels;
-  const maxY = Math.max(1, ...voxels.map((v) => v.y));
-  return meshVoxels(voxels, { x: 0, y: 0, z: 0 }, {
-    voxel,
-    sway: (x, y) => clamp((y / (maxY * voxel)) * 1.1, 0, 1)
-  });
-}
+// ------------------------------------------------------------------ 石头（5 类）
 
 export function buildRockGeometry(appearance, quality = 'high') {
-  const voxel = voxelForQuality(quality);
-  const source = rockVoxels(appearance, voxel);
-  const voxels = source.voxels;
-  return meshVoxels(voxels, { x: 0, y: 0, z: 0 }, { voxel });
+  const { shape, params, color, highlight, shade: dark } = appearance;
+  const high = quality !== 'low';
+  const rnd = mulberry32(appearance.seed);
+  const builder = createDecorBuilder({ withSway: false });
+
+  const baseCol = new THREE.Color(color);
+  const darkCol = new THREE.Color(dark);
+  const hiCol = new THREE.Color(highlight);
+  const size = Math.max(0.24, (params.size || 0.38) * 1.12);
+  const heightRatio = params.height || 0.9;
+  const detail = high ? 3 : 2;
+
+  if (shape === 'ridged') {
+    // 青龙石：ADA 细腻山峰主石 + 舒缓侧肩副石 + 克制淡灰石英细纹
+    const mainRx = size * 0.64;
+    const mainRy = size * clamp(heightRatio * 0.48, 0.38, 0.66);
+    const mainRz = size * (0.42 + rnd() * 0.14);
+    const seed1 = rnd() * 30;
+    const veinAngle = rnd() * Math.PI;
+    const stoneBase = baseCol.clone().offsetHSL(0, -0.06, 0.05);
+    const stoneDark = darkCol.clone().offsetHSL(0, -0.05, 0.03);
+    const veinColor = stoneBase.clone().lerp(new THREE.Color('#dce3df'), 0.42);
+
+    addDisplacedRockBlob(builder, {
+      center: new THREE.Vector3(0, mainRy * 0.68, 0),
+      rx: mainRx, ry: mainRy, rz: mainRz,
+      detail,
+      flattenBottom: 0.32,
+      deformFn: (ux, uy, uz) => {
+        const slope = uy > 0 ? 1 + uy * 0.24 - Math.abs(ux - 0.18) * 0.28 : 1.08;
+        const strata = Math.abs(Math.sin(ux * 3.4 + uy * 2.2 + uz * 1.9 + seed1)) * 0.12;
+        const crag = smoothField(ux * 1.6, uy * 1.7, uz * 1.6, seed1) * 0.17;
+        return clamp(slope - strata + crag, 0.62, 1.24);
+      },
+      colorFn: (ux, uy, uz, disp) => {
+        const up = clamp((uy + 0.55) / 1.55, 0, 1);
+        const c = stoneDark.clone().lerp(stoneBase, 0.38 + up * 0.58);
+        const vein = Math.abs(Math.sin((ux * Math.cos(veinAngle) + uz * Math.sin(veinAngle)) * 6.5 + uy * 3.6 + seed1));
+        if (vein > 0.93 && uy > -0.1) c.lerp(veinColor, (vein - 0.93) * 4.2);
+        if (disp > 1.05) c.lerp(hiCol, 0.14);
+        return c;
+      }
+    });
+
+    // 侧翼低矮副石，贴沙自然过渡
+    const sideDir = rnd() < 0.5 ? 1 : -1;
+    const seed2 = rnd() * 30;
+    addDisplacedRockBlob(builder, {
+      center: new THREE.Vector3(sideDir * mainRx * 0.68, mainRy * 0.32, (rnd() - 0.5) * mainRz * 0.45),
+      rx: mainRx * 0.52, ry: mainRy * 0.44, rz: mainRz * 0.62,
+      detail: Math.max(1, detail - 1),
+      flattenBottom: 0.34,
+      deformFn: (ux, uy, uz) => clamp(0.95 + smoothField(ux * 1.8, uy * 1.8, uz * 1.8, seed2) * 0.18, 0.68, 1.2),
+      colorFn: (ux, uy) => stoneDark.clone().lerp(stoneBase, clamp((uy + 0.7) / 1.7, 0.25, 0.95))
+    });
+  } else if (shape === 'porous') {
+    // 火山岩：深沉粗砺多孔岩块，深缝暗红棕褐
+    const rx = size * 0.58;
+    const ry = size * clamp(heightRatio * 0.52, 0.38, 0.68);
+    const rz = size * (0.48 + rnd() * 0.16);
+    const seed1 = rnd() * 30;
+    const rust = new THREE.Color('#6f4a3c');
+    addDisplacedRockBlob(builder, {
+      center: new THREE.Vector3(0, ry * 0.74, 0),
+      rx, ry, rz,
+      detail,
+      flattenBottom: 0.28,
+      deformFn: (ux, uy, uz) => {
+        const rough = smoothField(ux * 2.4, uy * 2.4, uz * 2.4, seed1) * 0.26;
+        const pit = Math.abs(Math.sin(ux * 6.2 + seed1) * Math.cos(uy * 5.8 - uz * 6.4)) * 0.14;
+        return clamp(1.0 + rough - pit, 0.62, 1.24);
+      },
+      colorFn: (ux, uy, uz, disp) => {
+        const up = clamp((uy + 0.5) / 1.5, 0, 1);
+        const c = darkCol.clone().lerp(baseCol, 0.25 + up * 0.65);
+        if (disp < 0.88) c.multiplyScalar(0.76);
+        else c.lerp(rust, 0.18 * up);
+        return c;
+      }
+    });
+  } else if (shape === 'smooth') {
+    // 溪卵石：温润光滑的鹅卵石组合（一主两副，自然依偎）
+    const rx = size * 0.68;
+    const ry = size * clamp(heightRatio * 0.44, 0.24, 0.42);
+    const rz = size * (0.50 + rnd() * 0.14);
+    const seed1 = rnd() * 30;
+    addDisplacedRockBlob(builder, {
+      center: new THREE.Vector3(0, ry * 0.76, 0),
+      rx, ry, rz,
+      detail,
+      flattenBottom: 0.24,
+      deformFn: (ux, uy, uz) => 0.98 + smoothField(ux * 0.9, uy * 0.9, uz * 0.9, seed1) * 0.08,
+      colorFn: (ux, uy, uz) => {
+        const band = Math.sin(ux * 3.1 + uz * 2.2 + seed1) * 0.5 + 0.5;
+        const top = clamp((uy + 0.6) / 1.6, 0, 1);
+        return darkCol.clone().lerp(baseCol, 0.4 + top * 0.5).lerp(hiCol, band * 0.24);
+      }
+    });
+    for (let k = 0; k < 2; k += 1) {
+      const ang = (k === 0 ? 0.55 : -2.25) + (rnd() - 0.5) * 0.5;
+      const scale = k === 0 ? 0.52 : 0.38;
+      const sOff = rnd() * 20;
+      addDisplacedRockBlob(builder, {
+        center: new THREE.Vector3(Math.cos(ang) * rx * 0.82, ry * scale * 0.72, Math.sin(ang) * rz * 0.86),
+        rx: rx * scale, ry: ry * scale * 1.05, rz: rz * scale * 0.92,
+        detail: Math.max(1, detail - (high ? 1 : 0)),
+        flattenBottom: 0.25,
+        deformFn: (ux, uy, uz) => 0.97 + smoothField(ux, uy, uz, sOff) * 0.07,
+        colorFn: (ux, uy) => darkCol.clone().lerp(baseCol, 0.35 + clamp((uy + 0.5) / 1.5, 0, 1) * 0.6)
+      });
+    }
+  } else if (shape === 'layered') {
+    // 板岩：错落层叠的扁平片岩阶梯，天然水族岩台质感
+    const layers = 3;
+    let curY = 0;
+    for (let l = 0; l < layers; l += 1) {
+      const t = l / (layers - 1);
+      const rx = size * (0.68 - t * 0.18) * (0.92 + rnd() * 0.16);
+      const ry = size * (0.13 + rnd() * 0.04);
+      const rz = size * (0.52 - t * 0.12) * (0.9 + rnd() * 0.18);
+      const offX = (rnd() - 0.5) * size * 0.22;
+      const offZ = (rnd() - 0.5) * size * 0.16;
+      const sOff = rnd() * 25;
+      addDisplacedRockBlob(builder, {
+        center: new THREE.Vector3(offX, curY + ry * 0.82, offZ),
+        rx, ry, rz,
+        detail,
+        flattenBottom: 0.18,
+        deformFn: (ux, uy, uz) => {
+          const flat = 1 - Math.pow(Math.abs(uy), 2) * 0.22;
+          const edge = smoothField(ux * 2.1, uy * 1.2, uz * 2.1, sOff) * 0.16;
+          return clamp(flat + edge, 0.72, 1.18);
+        },
+        colorFn: (ux, uy) => darkCol.clone().lerp(baseCol, 0.3 + t * 0.45 + clamp(uy, -0.5, 0.5) * 0.3)
+          .lerp(hiCol, uy > 0.35 ? 0.2 : 0)
+      });
+      curY += ry * 1.35;
+    }
+  } else {
+    // 砂岩：暖金沙色风化沉积岩，水平岩层纹理清晰
+    const rx = size * 0.62;
+    const ry = size * clamp(heightRatio * 0.48, 0.34, 0.62);
+    const rz = size * (0.48 + rnd() * 0.16);
+    const seed1 = rnd() * 30;
+    addDisplacedRockBlob(builder, {
+      center: new THREE.Vector3(0, ry * 0.76, 0),
+      rx, ry, rz,
+      detail,
+      flattenBottom: 0.28,
+      deformFn: (ux, uy, uz) => {
+        const terrace = Math.sin(uy * 7.5 + seed1) * 0.09;
+        const block = smoothField(ux * 1.6, uy * 1.4, uz * 1.6, seed1) * 0.2;
+        return clamp(0.98 + terrace + block, 0.68, 1.22);
+      },
+      colorFn: (ux, uy) => {
+        const strata = Math.sin(uy * 11 + seed1) * 0.5 + 0.5;
+        return darkCol.clone().lerp(baseCol, 0.4 + strata * 0.45).lerp(hiCol, uy > 0.3 ? 0.25 : 0);
+      }
+    });
+  }
+
+  return builder.finalize();
 }
 
+// ------------------------------------------------------------------ 沉木（2 类）
+
 export function buildWoodGeometry(appearance, quality = 'high') {
-  const voxel = voxelForQuality(quality);
-  const source = woodVoxels(appearance, voxel);
-  const voxels = source.voxels;
-  const maxY = Math.max(1, ...voxels.map((v) => v.y));
-  return meshVoxels(voxels, { x: 0, y: 0, z: 0 }, {
-    voxel,
-    sway: (x, y) => clamp((y / (maxY * voxel)) * 0.35, 0, 0.35)
-  });
+  const { typeId, params, color, highlight, shade: dark } = appearance;
+  const high = quality !== 'low';
+  const rnd = mulberry32(appearance.seed);
+  const builder = createDecorBuilder({ withSway: true });
+
+  const baseCol = new THREE.Color(color);
+  const darkCol = new THREE.Color(dark);
+  const hiCol = new THREE.Color(highlight);
+  const steps = high ? 10 : 5;
+  const radial = high ? 8 : 5;
+  const barkColor = (t, ang) => {
+    const sun = clamp(Math.sin(ang) * 0.5 + 0.5, 0, 1);
+    return darkCol.clone().lerp(baseCol, 0.35 + t * 0.5).lerp(hiCol, sun * 0.24);
+  };
+
+  if (typeId === 'stump') {
+    // 沉木桩：古拙微弯主干 + 伏沙盘根 + 优雅斜伸枝干
+    const H = Math.max(0.36, (params.height || 0.40) * 1.08);
+    const girth = Math.max(0.088, (params.girth || 0.105) * 0.96);
+    const leanDir = rnd() < 0.5 ? 1 : -1;
+    const leanX = leanDir * (0.12 + rnd() * 0.08);
+    const leanZ = (rnd() - 0.5) * 0.12;
+    const trunkAt = (t) => new THREE.Vector3(
+      leanX * Math.pow(t, 1.25) + Math.sin(t * 2.8) * 0.032 * leanDir,
+      t * H,
+      leanZ * t + Math.cos(t * 2.2) * 0.022
+    );
+    const trunkPts = [];
+    const trunkR = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      trunkPts.push(trunkAt(t));
+      trunkR.push(girth * (1.22 - t * 0.66 + Math.pow(1 - t, 3.2) * 0.38));
+    }
+    addTaperedTube(builder, trunkPts, trunkR, radial, barkColor, 0.15, rnd() * 10);
+
+    // 5 条柔弯贴沙板根
+    const roots = 5;
+    for (let r = 0; r < roots; r += 1) {
+      const ang = (r / roots) * TAU + (rnd() - 0.5) * 0.42;
+      const reach = girth * (2.6 + rnd() * 1.3);
+      const rootSteps = high ? 6 : 3;
+      const rootPts = [];
+      const rootR = [];
+      for (let i = 0; i <= rootSteps; i += 1) {
+        const t = i / rootSteps;
+        const curve = Math.sin(t * Math.PI) * 0.035;
+        rootPts.push(new THREE.Vector3(
+          Math.cos(ang) * reach * t - Math.sin(ang) * curve,
+          H * 0.2 * Math.pow(1 - t, 1.8) + 0.01,
+          Math.sin(ang) * reach * t + Math.cos(ang) * curve
+        ));
+        rootR.push(girth * (0.44 * (1 - t * 0.78)));
+      }
+      addTaperedTube(builder, rootPts, rootR, Math.max(4, radial - 2), barkColor, 0.09, rnd() * 10);
+    }
+
+    // 2 条舒展斜伸树枝（不再像对称犄角）
+    const branchSpecs = [
+      { t: 0.64, ang: (leanDir > 0 ? 0.3 : Math.PI - 0.3) + (rnd() - 0.5) * 0.45, len: H * 0.78, lift: 0.58, r0: 0.44 },
+      { t: 0.82, ang: (leanDir > 0 ? -1.1 : 2.1) + (rnd() - 0.5) * 0.5, len: H * 0.54, lift: 0.65, r0: 0.32 }
+    ];
+    for (const sp of branchSpecs) {
+      const origin = trunkAt(sp.t);
+      const bSteps = high ? 5 : 3;
+      const bPts = [];
+      const bR = [];
+      for (let k = 0; k <= bSteps; k += 1) {
+        const u = k / bSteps;
+        bPts.push(new THREE.Vector3(
+          origin.x + Math.cos(sp.ang) * sp.len * u,
+          origin.y + sp.len * (sp.lift * u + 0.1 * Math.sin(u * Math.PI)),
+          origin.z + Math.sin(sp.ang) * sp.len * u
+        ));
+        bR.push(girth * sp.r0 * (1 - u * 0.78));
+      }
+      addTaperedTube(builder, bPts, bR, Math.max(4, radial - 2), barkColor, 0.08, rnd() * 10);
+    }
+  } else {
+    // 沉木枝：优雅舒展的杜鹃根/流木主干 + 飘逸分叉细枝
+    const len = Math.max(0.62, (params.length || 0.70) * 1.15);
+    const H = Math.max(0.42, (params.height || 0.48) * 1.12);
+    const girth = Math.max(0.052, (params.girth || 0.048) * 1.25);
+    const archDir = rnd() < 0.5 ? 1 : -1;
+    const sweepZ = (rnd() - 0.5) * 0.28;
+    const mainAt = (t) => new THREE.Vector3(
+      archDir * (-len * 0.34 + t * len * 0.82) + Math.sin(t * Math.PI) * 0.08 * archDir,
+      0.03 + Math.sin(t * Math.PI * 0.78) * H * 0.86 + t * H * 0.26,
+      sweepZ * (t - 0.3) + Math.sin(t * Math.PI * 1.5) * 0.07
+    );
+    const mainRadiusAt = (t) => girth * (1.25 * Math.pow(1 - t, 0.72) + 0.16);
+    const mainPts = [];
+    const mainR = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      mainPts.push(mainAt(t));
+      mainR.push(mainRadiusAt(t));
+    }
+    addTaperedTube(builder, mainPts, mainR, radial, barkColor, 0.1, rnd() * 10);
+
+    // 2 条稳固触沙支根
+    const rootBase = mainAt(0.2);
+    for (const side of [-1, 1]) {
+      const rPts = [
+        rootBase.clone(),
+        rootBase.clone().add(new THREE.Vector3(-archDir * 0.12, -rootBase.y * 0.55, side * 0.14)),
+        new THREE.Vector3(rootBase.x - archDir * 0.24, 0.015, rootBase.z + side * 0.24)
+      ];
+      addTaperedTube(builder, rPts, [girth * 0.62, girth * 0.38, girth * 0.14], Math.max(4, radial - 2), barkColor, 0.08, rnd() * 10);
+    }
+
+    // 3 条舒展分叉细枝
+    const branches = Math.max(2, Math.min(4, Math.round(params.branches || 3)));
+    for (let b = 0; b < branches; b += 1) {
+      const tBranch = clamp(0.32 + b * 0.2, 0.15, 0.88);
+      const origin = mainAt(tBranch);
+      const ang = (b % 2 === 0 ? 0.55 : -0.65) + (rnd() - 0.5) * 0.45;
+      const bLen = len * (0.34 + rnd() * 0.22);
+      const bPts = [];
+      const bR = [];
+      const bSteps = high ? 5 : 3;
+      const baseRadius = mainRadiusAt(tBranch) * 0.68;
+      for (let k = 0; k <= bSteps; k += 1) {
+        const u = k / bSteps;
+        bPts.push(new THREE.Vector3(
+          origin.x + archDir * Math.cos(ang) * bLen * u,
+          origin.y + bLen * (0.48 * u + 0.14 * Math.sin(u * Math.PI)),
+          origin.z + Math.sin(ang) * bLen * u * 0.85
+        ));
+        bR.push(baseRadius * (1 - u * 0.78));
+      }
+      addTaperedTube(builder, bPts, bR, Math.max(4, radial - 2), barkColor, 0.06, rnd() * 10);
+    }
+  }
+
+  return builder.finalize({ swayMax: 0.28 });
 }
+
+// ------------------------------------------------------------------ 材质与组装
 
 function injectSway(material, uniforms) {
   material.onBeforeCompile = (shader) => {
@@ -414,21 +888,24 @@ function injectSway(material, uniforms) {
 }
 
 export function makeDecorMaterial(appearance, { sway = false, quality = 'high' } = {}) {
+  const isPlant = appearance.kind === 'plant';
+  const isRock = appearance.kind === 'rock';
+  const isSmoothRock = isRock && appearance.shape === 'smooth';
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: appearance.kind === 'rock' ? 0.94 : appearance.kind === 'wood' ? 0.88 : 0.7,
+    roughness: isSmoothRock ? 0.52 : isRock ? 0.90 : isPlant ? 0.56 : 0.80,
     metalness: 0.0,
-    flatShading: true,
-    side: THREE.FrontSide
+    flatShading: isRock && !isSmoothRock,
+    side: isPlant ? THREE.DoubleSide : THREE.FrontSide
   });
   mat.userData.uniforms = null;
   if (sway) {
     const uniforms = {
       uTime: { value: 0 },
-      uPhase: { value: ((appearance.seed % 1000) / 1000) * Math.PI * 2 },
-      uSwayAmp: { value: appearance.kind === 'plant' ? 0.05 : 0.012 },
-      uSwayFreq: { value: appearance.kind === 'plant' ? 0.55 : 0.28 }
+      uPhase: { value: ((appearance.seed % 1000) / 1000) * TAU },
+      uSwayAmp: { value: isPlant ? 0.065 : 0.01 },
+      uSwayFreq: { value: isPlant ? 0.58 : 0.26 }
     };
     injectSway(mat, uniforms);
     mat.userData.uniforms = uniforms;
@@ -437,7 +914,7 @@ export function makeDecorMaterial(appearance, { sway = false, quality = 'high' }
   return mat;
 }
 
-/** 创建造景网格。返回 THREE.Group：root 里含主网格 + 可选的接触阴影。 */
+/** 创建造景网格。返回 THREE.Group：root 里含主网格。 */
 export function createDecorMesh(appearance, { quality = 'high' } = {}) {
   let geometry;
   if (appearance.kind === 'plant') geometry = buildPlantGeometry(appearance, quality);

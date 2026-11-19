@@ -67,7 +67,7 @@ record_feeding(p_id uuid, p_operation_id uuid, p_fish_id text, p_bites int)
 
 ### 3.3 客户端与游客
 
-- **游客**：`model.eat()` 本地记账（同样的 0.00667/口、同样 3 口窗口），`fedAt` 随存档持久化，刷新不会重复计入。
+- **游客**：`model.eat()` 本地记账（同样的 0.00667/口、同样 3 口窗口），`fedAt` 随存档持久化，刷新不会重复计入。自然成长使用独立的会话结算时钟，在保存、前台 15 秒检查和回前台时结算；编辑/存储更新 `savedAt` 不会丢掉尚未结算的时间。导入或恢复游客档重置时钟，新鱼不补发出生前的时间；账号退出/切缸的过渡状态不会按游客结算或写入游客槽。
 - **已登录**：鱼吃到时只调用 `engine.queueFeed(fishId)`，把 `{op, fishId, bites}` 落本机队列并去抖提交；本机**不**自增 `meals/growth`，避免与服务端重复计算。服务端结算返回后采用权威状态。
 - 离线时队列落盘（`mofish.feeds.<userId>.<aquariumId>`），重连后按顺序补交全部待同步事件，逐条保存确认结果；重复提交由 `operation_id` 去重。先保存新鱼/编辑，再进食记账，再结算；失败时保留队列并显示失败，不能提前显示已同步。
 
@@ -86,7 +86,7 @@ record_feeding(p_id uuid, p_operation_id uuid, p_fish_id text, p_bites int)
   - `aquariums.state_version` 允许 1 与 2；
   - 新增 `mofish_feed_events`（客户端无任何直接权限）与 `record_feeding`；
   - 替换 `save_aquarium` / `ensure_aquarium` / `settle_growth`，v1 行为保持不变。
-- **未应用到任何真实项目**。部署顺序：先应用迁移 → 再部署 v2 前端（`docs/CLOUD-SETUP.md` 第 3 节）。
+- **已于 2026-10-19 应用到独立 B/C QA 项目** `gbcfyqtbezkgkstrfbzn`，QA 历史版本号为 `20261019033518`，不同于本地文件名前缀；A 项目未改。参见 [B 阶段交接](PHASE-B-NEXT-CHAT.md) 与 [C 阶段验收](PHASE-C-ACCEPTANCE.md)。不得因本地文件名不同而再次执行；新环境仍遵循先迁移、后部署 v2 前端的顺序。
 - 若 v2 前端先上线而迁移未应用：云端会拒绝 `state_version = 2` 的写入，客户端显示「云端拒绝」并保留本机副本，不丢档；这就是为什么必须按顺序升级。
 - 回滚脚本：`supabase/rollback/0002_phase_b_growth.down.sql`。先停用 v2 写入、备份并明确转换 v2 存档后再回滚；脚本在显式事务内最先检查 v2 行，未转换则拒绝，不先删除事件表。
 

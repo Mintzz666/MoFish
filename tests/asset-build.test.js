@@ -1,18 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,existsSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync, lstatSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-test('versioned shell excludes Three.js, pairs hashed entry/styles, and validates every published asset',()=>{
- execFileSync(process.execPath,['build.mjs'],{cwd:new URL('..',import.meta.url),stdio:'pipe'});
- const m=JSON.parse(readFileSync('dist/asset-manifest.json','utf8'));
- assert.equal(m.version,'0.2.0');assert.match(m.buildId,/^[a-f\d]{16}$/);assert.match(m.sourceSha,/^[a-f\d]{40}$/);
- const html=readFileSync('dist/index.html','utf8');assert.ok(html.includes(`src="${m.entry}"`));
- assert.ok(m.lazy.length>0);assert.ok(m.lazy.every(x=>!m.shell.includes(x)));
- let initial='';for(const name of m.shell){assert.ok(existsSync('dist/'+name));if(name.endsWith('.js'))initial+=readFileSync('dist/'+name,'utf8');}
- assert.ok(!initial.includes('WebGLRenderer'));assert.ok(m.lazy.some(name=>readFileSync('dist/'+name,'utf8').includes('WebGLRenderer')));
- for(const [name,hash] of Object.entries(m.hashes))assert.equal(createHash('sha256').update(readFileSync('dist/'+name)).digest('hex'),hash,name);
- const sw=readFileSync('dist/sw.js','utf8');assert.ok(sw.includes(m.buildId));assert.ok(!sw.includes('__MOFISH_ASSET_MANIFEST__'));
- assert.ok(!existsSync('dist/cloud/auth.js'));
+const repo = fileURLToPath(new URL('..', import.meta.url));
+function ensureRealContainer(local) {
+  let info;
+  try { info = lstatSync(local); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    mkdirSync(local); // Parent is the known repository; never follow/create a symlink target.
+    info = lstatSync(local);
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Build-test container must be a real directory');
+}
+function taskOutput(t) {
+  const local = path.join(repo, '.local');
+  ensureRealContainer(local);
+  const root = mkdtempSync(path.join(local, 'asset-build-'));
+  t.after(() => {
+    // Only the exact directory just created by this test, never the shared dist.
+    assert.equal(path.dirname(root), path.resolve(local));
+    assert.match(path.basename(root), /^asset-build-[\w-]+$/);
+    const container = lstatSync(local);
+    assert.ok(container.isDirectory() && !container.isSymbolicLink(), 'refuse cleanup through a replaced container');
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, dist: path.join(root, 'dist') };
+}
+function build(dist) {
+  return execFileSync(process.execPath, ['build.mjs'], {
+    cwd: repo, stdio: 'pipe', env: { ...process.env, MOFISH_TEST_BUILD_DIR: dist }
+  });
+}
+
+test('versioned shell excludes Three.js, pairs hashed entry/styles, and validates every published asset', t => {
+  const { dist } = taskOutput(t);
+  build(dist);
+  const read = name => readFileSync(path.join(dist, name), 'utf8');
+  const m = JSON.parse(read('asset-manifest.json'));
+  assert.equal(m.version, '0.2.0');
+  assert.match(m.buildId, /^[a-f\d]{16}$/);
+  assert.match(m.sourceSha, /^[a-f\d]{40}$/);
+  assert.ok(read('index.html').includes(`src="${m.entry}"`));
+  assert.ok(m.lazy.length > 0);
+  assert.ok(m.lazy.every(name => !m.shell.includes(name)));
+  let initial = '';
+  for (const name of m.shell) {
+    assert.ok(existsSync(path.join(dist, name)));
+    if (name.endsWith('.js')) initial += read(name);
+  }
+  assert.ok(!initial.includes('WebGLRenderer'));
+  assert.ok(m.lazy.some(name => read(name).includes('WebGLRenderer')));
+  for (const [name, hash] of Object.entries(m.hashes)) {
+    assert.equal(createHash('sha256').update(readFileSync(path.join(dist, name))).digest('hex'), hash, name);
+  }
+  const sw = read('sw.js');
+  assert.ok(sw.includes(m.buildId));
+  assert.ok(!sw.includes('__MOFISH_ASSET_MANIFEST__'));
+  assert.ok(!existsSync(path.join(dist, 'cloud/auth.js')));
+});
+
+test('isolated test builds refuse existing output, non-test targets and symlinked parents without deleting files', t => {
+  const { root, dist } = taskOutput(t);
+  mkdirSync(dist);
+  const marker = path.join(dist, 'keep.txt');
+  writeFileSync(marker, 'retain this existing output');
+  assert.throws(() => build(dist), error => error.status === 1 && /EEXIST/.test(String(error.stderr)));
+  assert.equal(readFileSync(marker, 'utf8'), 'retain this existing output');
+  assert.throws(() => build(path.join(repo, 'dist')), error => error.status === 1 && /Test build output must be a fresh/.test(String(error.stderr)));
+  const alias = path.join(root, 'alias');
+  symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir'); // only this test-owned directory.
+  assert.throws(() => ensureRealContainer(alias), /Build-test container must be a real/,
+    'refuse symlink containers before mkdtemp or cleanup registration');
+  assert.throws(() => build(path.join(alias, 'asset-build-nested', 'dist')),
+    error => error.status === 1 && /Test build parent must be a real/.test(String(error.stderr)));
+  assert.equal(readFileSync(marker, 'utf8'), 'retain this existing output');
 });

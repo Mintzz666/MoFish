@@ -1,8 +1,8 @@
 // Browser-level V0.2 service-worker upgrade acceptance.
 //
 // This test only reads an existing build directory. It copies the build into
-// .local/v02-20261023/upgrade-dist and performs every fake-version mutation
-// there; it never invokes build.mjs or edits the input directory.
+// a unique task directory under .local/ (or MOFISH_TEST_EVIDENCE_DIR) and
+// performs every fake-version mutation there; it never edits the input build.
 //
 // Usage: node tests/e2e/version-upgrade.mjs [--dir dist] [--chrome <path>]
 
@@ -19,7 +19,9 @@ import { startPreviewServer } from '../../scripts/serve.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
-const taskDir = path.join(repo, '.local', 'v02-20261023');
+const taskDir = process.env.MOFISH_TEST_EVIDENCE_DIR
+  ? path.resolve(process.env.MOFISH_TEST_EVIDENCE_DIR)
+  : path.join(repo, '.local', `version-upgrade-${randomUUID()}`);
 const upgradeDir = path.join(taskDir, 'upgrade-dist');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const checks = [];
@@ -601,7 +603,8 @@ async function runLazyRetryOnly(sourceDir, chromeArg) {
 }
 
 async function runLegacyMigration(sourceDir, chromeArg) {
-  const baselineDir = path.join(taskDir, 'baseline-dist');
+  // The frozen legacy build is an input, never a disposable task output.
+  const baselineDir = path.join(repo, '.local', 'v02-20261023', 'baseline-dist');
   const legacyDir = path.join(taskDir, 'upgrade-legacy-dist');
   if (!existsSync(path.join(baselineDir, 'index.html')) || !existsSync(path.join(baselineDir, 'sw.js'))) {
     return { status: 'skipped', reason: `冻结 V3 baseline 不存在：${baselineDir}` };
@@ -959,6 +962,7 @@ async function main() {
 
     const decorCountBeforePending = await tabA.evaluate('window.__mofish.state.decor.length');
     const remoteDecorCountBeforePending = remoteRow.state.decor.length;
+    await tabA.click('#mode-decor');
     await tabA.click('#add-rock');
     await waitFor(tabA, `window.__mofish?.state.decor.length===${decorCountBeforePending + 1}
       && document.getElementById('float-cancel')?.hidden===false`);
@@ -1047,6 +1051,7 @@ async function main() {
       fakeServer.requests.filter(request => request.path.startsWith('/rest/v1/rpc/save_aquarium')).length === savesBeforeFlushGate
         && remoteRow.state.decor.length === remoteDecorCountBeforePending,
       `save requests=${fakeServer.requests.filter(request => request.path.startsWith('/rest/v1/rpc/save_aquarium')).length - savesBeforeFlushGate}; server decor count=${remoteRow.state.decor.length}`);
+    await tabA.click('#mode-decor');
     await tabA.click('#add-plant');
     await waitFor(tabA, `window.__mofish?.state.decor.length===${confirmedDecorCount + 1}
       && document.getElementById('float-cancel')?.hidden===false`);

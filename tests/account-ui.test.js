@@ -293,6 +293,25 @@ test('older conflict details without decor fields still render', () => {
   assert.equal(h.el('conflict-keep-local').textContent, '用本机覆盖云端');
 });
 
+for (const result of [
+  { ok: false, error: { code: 'backup_failed', message: '冲突副本备份失败，请导出存档并释放本机空间后重试。' } },
+  { ok: false, code: 'backup_failed' }
+]) {
+  test(`backup failure remains visible in the account panel (${result.code ? 'shared' : 'personal'})`, async () => {
+    const h = makeHarness({ resolveConflict: async () => result });
+    h.snapshot.status = STATUS.CONFLICT;
+    h.snapshot.conflict = { reason: 'save' };
+    h.ui.render();
+    await h.el('conflict-keep-cloud').click();
+    assert.match(h.el('account-notice').textContent, /备份失败/);
+    assert.match(h.el('account-notice').textContent, /导出/);
+    h.ui.render();
+    assert.match(h.el('account-notice').textContent, /备份失败/, 'render must not replace the actionable failure with generic conflict copy');
+    assert.equal(h.el('conflict-box').hidden, false);
+    assert.equal(h.el('conflict-keep-cloud').disabled, false);
+  });
+}
+
 test('conflict choices are disabled while an asynchronous choice is running', async () => {
   const gate = deferred();
   let calls = 0;

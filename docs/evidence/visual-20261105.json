@@ -1,0 +1,226 @@
+{
+  "date": "2026-11-05",
+  "status": "local_verified_not_deployed",
+  "branch": "codex/v0.2-review-hardening",
+  "build": {
+    "version": "0.2.0",
+    "buildId": "f950aa6fee91fec7",
+    "cloudConfig": "unconfigured_guest_only",
+    "verifiedResources": 9,
+    "baseSha": "2a8c59939f38350900e2b20e3ae6096db6a06fe8",
+    "uncommitted": true,
+    "sourceFingerprint": "0bebd306f2acb051f43e6f5d9bab54cb9c11e009dbb0ae2163453e314453b4c8",
+    "soakRenderer": {
+      "file": "assets/view3d-SBCPUEK6.js",
+      "sha256": "b85bbdcd10bdf762fb7d0e313fed557329e571fccc0a1b2d70fc5bc120306eb1",
+      "unchanged": true
+    },
+    "files": [
+      {
+        "file": "build.mjs",
+        "sha256": "587f59b93fd04c59cb80d1a6d68da5c7ad8a1bdf67630bfa5813decddaeb8f14"
+      },
+      {
+        "file": "tests/account-ui.test.js",
+        "sha256": "20c064faede174ebc424d05a9cc19644a3b11ffa0c0d8694ad37bbdbff4bcb5d"
+      },
+      {
+        "file": "tests/app-lifecycle.test.js",
+        "sha256": "263c133072eb3eaa991c4465dcebed3db4af44b63b1c43e857e139a567573477"
+      },
+      {
+        "file": "tests/asset-build.test.js",
+        "sha256": "b9eeca2f4cfbff0fedea95e689e17ed3939e385ae0a0bef7b8c071db9ee58ab9"
+      },
+      {
+        "file": "tests/cloud-sync.test.js",
+        "sha256": "22b6798b394780b0ba5fc3e98e8675bf71ff81fd3fa2e9809a8d50a1a16f3f6d"
+      },
+      {
+        "file": "tests/e2e/cloud-e2e.mjs",
+        "sha256": "a2c6a5dd42cba62338cf8a8b5f95785551e6e25caa8ca9af936a46d043edd237"
+      },
+      {
+        "file": "tests/e2e/version-upgrade.mjs",
+        "sha256": "3c339291a7921bca8c9aee67480432c99e6c7ce2b629da43dc55cc2976b7003b"
+      },
+      {
+        "file": "tests/growth-journal.test.js",
+        "sha256": "6512bc14b749b355148a0ab50810fafe216449b2b5577bf7ca0ea32a4e2fd210"
+      },
+      {
+        "file": "tests/scene-palette.test.js",
+        "sha256": "3793842f40f1b433aea0e488a581c09798bcfa1686565f36709cea2a2f7c2a9a"
+      },
+      {
+        "file": "tests/shared-sync.test.js",
+        "sha256": "c0d792f994a93222c177a2c16084a1fe3f8a0000ba7d76e124d50f2f4269a952"
+      },
+      {
+        "file": "tests/update-banner.test.js",
+        "sha256": "68c004b5a7a918c885337e95de68afce37dd2f3a0044a3818fbd4e7f3a6ef597"
+      },
+      {
+        "file": "web/app.js",
+        "sha256": "3aa2be4f3fd1a22002ecc117b7d071add7cbad89fb9139dee81853dbd0f5de7a"
+      },
+      {
+        "file": "web/aquarium/scene-palette.js",
+        "sha256": "5fb253056851db25ebb8f9f729adaa0a3e7f095820557133fc6f153faba17a01"
+      },
+      {
+        "file": "web/aquarium/scene.js",
+        "sha256": "8ff4625ea9584dd0c1662fa22380aa0c16a105b4c629c108809e2bab0ae8617b"
+      },
+      {
+        "file": "web/aquarium/view3d.js",
+        "sha256": "0ecae3e97cce513345539c43f1ef0f1afbcc91d4370890ac4295b02386fa598c"
+      },
+      {
+        "file": "web/cloud/shared-sync.js",
+        "sha256": "1195775a72cf9f25dcf3d282f5b0d9930479571e12148b0d363e2556642abf8f"
+      },
+      {
+        "file": "web/cloud/sync.js",
+        "sha256": "cc48785d3c79c58335993484b9a62048d3149d19aa9fcea7629a6fdfa0e8018a"
+      },
+      {
+        "file": "web/guest-growth.js",
+        "sha256": "23590231e178c9c54292296db3e58f0a60b3569a6808626bd56d803c8344628d"
+      },
+      {
+        "file": "web/index.html",
+        "sha256": "e732b59261d5d1639354525ac26777aa6786643ee21d57720905bfeb613fe7ea"
+      },
+      {
+        "file": "web/style.css",
+        "sha256": "c30beeb17fe333406687e7b58dcd909f162ba5c80a42b35337e79ba673bcaf0e"
+      },
+      {
+        "file": "web/ui/account.js",
+        "sha256": "56b8c7ea9d2157a618201052f752ba0bf818ee52d35fda9cc9a294f5ad327b6d"
+      },
+      {
+        "file": "web/ui/growth-journal.js",
+        "sha256": "6678c432766002dae9d64d3d573517163982174da22762a9c9993bbd947f9158"
+      },
+      {
+        "file": "web/view2d.js",
+        "sha256": "fd1afd1b8f474ef926f309726bcbb86ba477299d5da8c9aaec4bd82e042f8734"
+      }
+    ]
+  },
+  "tests": {
+    "strict": {
+      "passed": 311,
+      "failed": 0,
+      "skipped": 0,
+      "postgresRequired": true
+    },
+    "fullFakeBackendBrowser": {
+      "passed": 268,
+      "note": "Before final moonlight and initial-install banner refinements; affected scopes were rerun below."
+    },
+    "finalVisualAndBuildIsolation": {
+      "passed": 36
+    },
+    "initialInstallBanner": {
+      "unit": 4,
+      "beforeFixFailures": 2,
+      "browserBefore": "activated with no waiting but stale available=true/banner visible",
+      "browserAfter": "activated, no waiting, available=false/banner hidden; build manifest unchanged"
+    },
+    "cacheUpgrade": {
+      "passed": 40
+    },
+    "lazyRetry": {
+      "passed": 10
+    }
+  },
+  "rendererSoak": {
+    "seconds": 914.747335708,
+    "actions": {
+      "rendererQualityCycles": 20,
+      "decorReshuffles": 50,
+      "undoCount": 50
+    },
+    "decorJsonRestored": true,
+    "heapNetMiB": 2.3607635498046875,
+    "heapLimitMiB": 5,
+    "resourceRecovery": {
+      "geometryBefore": 98,
+      "geometryAfter": 98,
+      "textureBefore": 5,
+      "textureAfter": 5,
+      "geometriesRecovered": true,
+      "texturesRecovered": true,
+      "drawCallsBefore": 100,
+      "drawCallsAfter": 100,
+      "trianglesBefore": 51342,
+      "trianglesAfter": 51342
+    },
+    "finalRendererUnchanged": {
+      "file": "assets/view3d-SBCPUEK6.js",
+      "sha256": "b85bbdcd10bdf762fb7d0e313fed557329e571fccc0a1b2d70fc5bc120306eb1",
+      "unchanged": true
+    }
+  },
+  "payload": {
+    "before": {
+      "initialJsGzip": 100551,
+      "lazyJsGzip": 146931,
+      "cssGzip": 11507,
+      "jsAndCssGzip": 258989
+    },
+    "after": {
+      "initialJsGzip": 101300,
+      "lazyJsGzip": 147536,
+      "cssGzip": 12234,
+      "jsAndCssGzip": 261070
+    },
+    "delta": {
+      "initialJsGzip": 749,
+      "lazyJsGzip": 605,
+      "cssGzip": 727,
+      "jsAndCssGzip": 2081
+    },
+    "baseline": "Retained prior review lazy-retry test build; hashed JS/CSS only; exclude config and HTML."
+  },
+  "cleanup": {
+    "soak": {
+      "profile": "<temporary-browser-profile>",
+      "chromePid": 39554,
+      "previewPid": 39553,
+      "profileRemoved": true,
+      "chromeStopped": true,
+      "previewStopped": true
+    },
+    "upgrade": {
+      "profileRemoved": true,
+      "previewStopped": true,
+      "fakeSupabaseStopped": true,
+      "upgradeDistRetained": true
+    },
+    "lazy": {
+      "profileRemoved": true,
+      "previewStopped": true,
+      "fakeSupabaseStopped": true,
+      "lazyRetryDistRetained": true
+    },
+    "finalChromeProcessesRemaining": 0,
+    "e2eProfiles": "removed by each run; useful screenshots/logs retained",
+    "postgres": "Both final strict-test PostgreSQL instances report shutdown"
+  },
+  "artifacts": {
+    "taskRoot": ".local/visual-20261105",
+    "phoneComparison": ".local/visual-20261105/mobile-layout-comparison.png",
+    "dayNightPreview": ".local/visual-20261105/day-night-preview.png",
+    "finalVisualRun": ".local/visual-20261105/mofish-e2e-83OUNR"
+  },
+  "boundaries": [
+    "No user saves or cloud schema/data changed",
+    "No deploy, commit, push, merge, tag or release",
+    "Desktop Chrome/SwiftShader is not real mobile touch/GPU/audio/thermal acceptance",
+    "Real-cloud QA configuration remains absent; no current real-cloud claims"
+  ]
+}

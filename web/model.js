@@ -550,6 +550,20 @@ export function reshuffleDecor(state, id, seed = randomSeed(), now = Date.now())
   return { state: next, object: target };
 }
 
+/** 切换造景款式（同类别内切换 type，保持位置、朝向、大小与种子）。 */
+export function changeDecorType(state, id, typeId, now = Date.now()) {
+  const next = cloneState(state);
+  const target = next.decor.find((d) => d.id === id);
+  if (!target) return { state: next, object: null };
+  const bucket = DECOR_KINDS[target.kind];
+  if (!bucket || !bucket.types.some((t) => t.id === typeId) || target.type === typeId) {
+    return { state: next, object: target };
+  }
+  target.type = typeId;
+  next.savedAt = now;
+  return { state: next, object: target };
+}
+
 export function removeDecor(state, id, now = Date.now()) {
   const next = cloneState(state);
   const index = next.decor.findIndex((d) => d.id === id);
