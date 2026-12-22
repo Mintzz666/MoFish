@@ -58,8 +58,29 @@ test('seamless water buffer produces finite stereo audio with bounded loop edge 
     assert.ok(data.every(Number.isFinite));
     const maxAmp = data.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     assert.ok(maxAmp > 0.05 && maxAmp <= 1);
+    const edgeStep = Math.abs(data[0] - data.at(-1));
+    const typicalStep = data.slice(1).reduce((sum, value, i) => sum + Math.abs(value - data[i]), 0) / (data.length - 1);
+    assert.ok(edgeStep <= typicalStep * 3 + 0.02, 'loop boundary stays near ordinary adjacent samples');
   }
   assert.notDeepEqual([...buf.getChannelData(0).slice(0, 20)], [...buf.getChannelData(1).slice(0, 20)], 'stereo channels are decorrelated');
+});
+
+test('volume uses the original gain at 0.55 and changes smoothly while running', async () => {
+  const { ctx, created } = createFakeAudioContext();
+  const audio = createAmbientAudio({ getAudioContextCtor: () => function FakeCtor() { return ctx; }, random: () => 0.5 });
+  assert.equal(audio.volume, 0.55);
+  await audio.setEnabled(true);
+  const master = created.gains.at(-1);
+  assert.ok(master.gain.events.some(([kind, value]) => kind === 'linear' && value === 0.28), 'default volume preserves the previous gain');
+
+  assert.equal(audio.setVolume(0.8), 0.8);
+  assert.ok(master.gain.events.some(([kind, value]) => kind === 'linear' && Math.abs(value - (0.28 * 0.8 / 0.55)) < 1e-12));
+  assert.equal(audio.volume, 0.8);
+  assert.equal(audio.setVolume(-2), 0);
+  assert.equal(audio.volume, 0);
+  assert.ok(master.gain.events.some(([kind, value]) => kind === 'linear' && value === 0.0001), 'zero volume ramps to silence');
+  assert.equal(audio.setVolume(3), 1);
+  audio.dispose();
 });
 
 test('ambient audio reuses one graph, fades smoothly without stacking, and handles background suspend/resume', async () => {
@@ -113,4 +134,53 @@ test('ambient audio reuses one graph, fades smoothly without stacking, and handl
   audio.dispose();
   assert.equal(audio.isRunning, false);
   assert.equal(timers.size, 0);
+});
+
+test('a delayed resume cannot undo a newer stop', async () => {
+  const { ctx, created } = createFakeAudioContext();
+  let finishResume;
+  ctx.resume = () => new Promise(resolve => {
+    created.resumes += 1;
+    finishResume = () => { ctx.state = 'running'; resolve(); };
+  });
+  const timers = new Map();
+  let nextId = 1;
+  const audio = createAmbientAudio({
+    getAudioContextCtor: () => function FakeCtor() { return ctx; },
+    setTimeoutFn: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; },
+    clearTimeoutFn: id => timers.delete(id),
+    random: () => 0.5
+  });
+  const enabling = audio.setEnabled(true);
+  await Promise.resolve();
+  assert.equal(typeof finishResume, 'function');
+  await audio.setEnabled(false);
+  finishResume();
+  await enabling;
+  assert.equal(audio.isRunning, false);
+  assert.equal(timers.size, 1, 'stale resume schedules a fresh stop after its late completion');
+  for (const [id, entry] of [...timers]) { timers.delete(id); entry.fn(); }
+  assert.equal(ctx.state, 'suspended');
+  audio.dispose();
+});
+
+test('backgrounding during a delayed resume keeps audio suspended', async () => {
+  const { ctx } = createFakeAudioContext();
+  const audio = createAmbientAudio({ getAudioContextCtor: () => function FakeCtor() { return ctx; }, random: () => 0.5 });
+  await audio.setEnabled(true);
+  audio.suspendForBackground();
+  assert.equal(ctx.state, 'suspended');
+
+  let finishResume;
+  ctx.resume = () => new Promise(resolve => {
+    finishResume = () => { ctx.state = 'running'; resolve(); };
+  });
+  const resuming = audio.resumeFromBackground();
+  await Promise.resolve();
+  audio.suspendForBackground();
+  finishResume();
+  assert.equal(await resuming, false);
+  assert.equal(ctx.state, 'suspended');
+  assert.equal(audio.isRunning, false);
+  audio.dispose();
 });

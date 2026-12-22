@@ -110,14 +110,17 @@ export function meshVoxels(voxels, origin = { x: 0, y: 0, z: 0 }, { voxel = VOXE
 }
 
 function makePaletteColors(appearance) {
-  const body = new THREE.Color(appearance.body).offsetHSL(0, 0.18, -0.06);
-  const dorsal = body.clone().offsetHSL(0, 0.06, -0.14);
-  const belly = new THREE.Color(appearance.belly).offsetHSL(0, 0.02, -0.02);
-  const accent = new THREE.Color(appearance.accent).offsetHSL(0, 0.16, -0.06);
-  const fin = new THREE.Color(appearance.fin).offsetHSL(0, 0.15, -0.04);
-  const finTip = fin.clone().lerp(new THREE.Color('#f7fcf9'), 0.28);
-  const shimmer = new THREE.Color('#f7fdf9');
-  return { body, dorsal, belly, accent, fin, finTip, shimmer };
+  const body = new THREE.Color(appearance.body).offsetHSL(0, 0.14, -0.045);
+  const dorsal = body.clone().offsetHSL(0, -0.02, -0.19);
+  const belly = new THREE.Color(appearance.belly).offsetHSL(0, 0.01, 0.015);
+  const accent = new THREE.Color(appearance.accent).offsetHSL(0, 0.1, -0.1);
+  const fin = new THREE.Color(appearance.fin).offsetHSL(0, 0.12, -0.035);
+  const finTip = fin.clone().lerp(new THREE.Color('#fff7e6'), 0.34);
+  const finRib = fin.clone().lerp(accent, 0.42);
+  const highlight = body.clone().lerp(new THREE.Color('#fff7df'), 0.32);
+  const eyeRim = new THREE.Color('#f6e5b7');
+  const shimmer = new THREE.Color('#fff8e7');
+  return { body, dorsal, belly, accent, fin, finTip, finRib, highlight, eyeRim, shimmer };
 }
 
 function colorOf(palette, appearance, row, rows, col, cols, topY, botY) {
@@ -126,14 +129,16 @@ function colorOf(palette, appearance, row, rows, col, cols, topY, botY) {
   const u = col / Math.max(1, cols - 1);
   const c = new THREE.Color();
 
-  // 清爽分明的三段像素反荫蔽：奶白下腹 → 鲜润饱满的体侧 → 沉稳背脊
-  if (t < 0.28) {
-    c.copy(palette.belly).lerp(palette.body, t / 0.28);
-  } else if (t > 0.76) {
-    c.copy(palette.body).lerp(palette.dorsal, (t - 0.76) / 0.24);
+  // 像素反荫蔽：下腹留亮，体侧保持主色，背脊加深一阶。
+  if (t < 0.24) {
+    c.copy(palette.belly).lerp(palette.body, (t / 0.24) * 0.82);
+  } else if (t > 0.78) {
+    c.copy(palette.body).lerp(palette.dorsal, (t - 0.78) / 0.22);
   } else {
     c.copy(palette.body);
-    if (Math.abs(t - 0.56) < 0.11 && u > 0.18 && u < 0.76) {
+    if (Math.abs(t - 0.57) < 0.12 && u > 0.16 && u < 0.78) {
+      c.lerp(palette.highlight, 0.28);
+    } else if (Math.abs(t - 0.38) < 0.06 && u > 0.2 && u < 0.72) {
       c.lerp(palette.shimmer, 0.1);
     }
   }
@@ -141,28 +146,31 @@ function colorOf(palette, appearance, row, rows, col, cols, topY, botY) {
   // 淡淡鳃盖分隔像素，让头部与身躯更有层次
   const gillCol = Math.round(cols * 0.67);
   if (col === gillCol && t > 0.22 && t < 0.72) {
-    c.multiplyScalar(0.84);
+    c.multiplyScalar(0.76);
   }
 
   // 精致像素花纹
   const p = appearance.pattern;
   if (p === 'stripe') {
     const stride = Math.max(3, Math.round(3.2 / (appearance.patternScale || 1)));
-    if (col > cols * 0.15 && col < cols * 0.78 && col % stride === 1 && t > 0.24) {
-      c.lerp(palette.accent, 0.62);
+    if (col > cols * 0.15 && col < cols * 0.78 && t > 0.24) {
+      if (col % stride === 1) c.lerp(palette.accent, 0.7);
+      else if (col % stride === 2) c.lerp(palette.highlight, 0.14);
     }
   } else if (p === 'band') {
     if ((Math.abs(u - 0.44) < 0.085 || Math.abs(u - 0.66) < 0.065) && t > 0.18) {
-      c.lerp(palette.accent, 0.58);
+      c.lerp(palette.accent, 0.68);
     }
   } else if (p === 'spot') {
     const hash = ((col * 37 + row * 17) ^ (col * 7)) & 15;
     if (hash < 3 && u > 0.14 && u < 0.78 && t > 0.26) {
-      c.lerp(palette.accent, 0.6);
+      c.lerp(palette.accent, 0.72);
+    } else if (hash === 3 && u > 0.14 && u < 0.78 && t > 0.26) {
+      c.lerp(palette.highlight, 0.22);
     }
   } else if (p === 'saddle') {
     if (t > 0.5 && u > 0.26 && u < 0.7) {
-      c.lerp(palette.accent, 0.56);
+      c.lerp(palette.accent, 0.68);
     }
   } else if (p === 'gradient') {
     c.lerp(palette.accent, Math.pow(1 - u, 1.15) * 0.56);
@@ -232,7 +240,7 @@ export function createFishMesh(type, appearance, growth, quality = 'high') {
   const eyeCol = cols - Math.max(4, Math.round(cols * 0.21));
   const eyeRow = clamp(Math.round(column[eyeCol].center + column[eyeCol].h * 0.14), 1, rows - 2);
   const eyeDark = new THREE.Color('#10191e');
-  const eyeWhite = new THREE.Color('#ffffff');
+  const eyeWhite = new THREE.Color('#fffdf3');
   const cheekTint = palette.accent.clone().lerp(new THREE.Color('#f7b9aa'), 0.45);
   const outerByXY = new Map();
   for (const v of bodyVoxels) {
@@ -253,7 +261,9 @@ export function createFishMesh(type, appearance, growth, quality = 'high') {
     const p00 = outerAt(eyeCol, eyeRow, side);
     if (!p00) continue;
     p00.color = eyeDark;
-    if (rows >= 7) {
+    // Juveniles keep a two-cell eye even on narrow bodies; the dark pupil and
+    // cream glint remain legible when the whole fish is rendered very small.
+    if (rows >= 7 || props.eye > 1.1) {
       const p10 = outerAt(eyeCol + 1, eyeRow, side);
       const p01 = outerAt(eyeCol, eyeRow + 1, side);
       const p11 = outerAt(eyeCol + 1, eyeRow + 1, side);
@@ -263,6 +273,10 @@ export function createFishMesh(type, appearance, growth, quality = 'high') {
       else if (p01) p01.color = eyeWhite;
       const cheek = outerAt(eyeCol - 1, eyeRow - 1, side);
       if (cheek) cheek.color = cheek.color.clone().lerp(cheekTint, 0.34);
+      if (props.eye > 1.1) {
+        const rim = outerAt(eyeCol - 1, eyeRow, side);
+        if (rim) rim.color = rim.color.clone().lerp(palette.eyeRim, 0.34);
+      }
     } else {
       const glint = outerAt(eyeCol, eyeRow + 1, side) || outerAt(eyeCol + 1, eyeRow + 1, side);
       if (glint) glint.color = eyeWhite;
@@ -303,7 +317,9 @@ export function createFishMesh(type, appearance, growth, quality = 'high') {
       const height = Math.max(1, Math.round(finPeak * Math.sin(Math.PI * Math.pow(span, 0.78))));
       for (let k = 1; k <= height; k += 1) {
         const tipMix = k / Math.max(1, height);
+        const ray = (i - from) % Math.max(3, Math.round((to - from) / 5)) === 0 && k === height;
         const colColor = palette.fin.clone().lerp(palette.finTip, tipMix * 0.42);
+        if (ray) colColor.lerp(palette.finRib, 0.34);
         finVoxels.push({ x: i - Math.floor((k - 1) * 0.35), y: top + k, z: 0, color: colColor });
       }
     }
@@ -320,7 +336,9 @@ export function createFishMesh(type, appearance, growth, quality = 'high') {
       const span = (i - from) / Math.max(1, to - from);
       const h = Math.max(1, Math.round(maxH * Math.sin(Math.PI * span)));
       for (let k = 1; k <= h; k += 1) {
+        const ray = (i - from) % Math.max(3, Math.round((to - from) / 5)) === 0 && k === h;
         const colColor = palette.fin.clone().lerp(palette.finTip, (k / Math.max(1, h)) * 0.55);
+        if (ray) colColor.lerp(palette.finRib, 0.34);
         finVoxels.push({ x: i - Math.floor((k - 1) * 0.35), y: bottom - k, z: 0, color: colColor });
       }
     }
@@ -341,7 +359,9 @@ export function createFishMesh(type, appearance, growth, quality = 'high') {
       if (spec.tail === 'fork' && i > 1 && Math.abs(k) <= Math.max(0, Math.round(half * spread * 0.85) - 1)) continue;
       if (spec.tail === 'veil' && i >= tailLen - 1 && Math.abs(k) < 1) continue;
       if (spec.tail === 'round' && i === tailLen && Math.abs(k) >= half) continue;
-      const tipColor = palette.fin.clone().lerp(palette.finTip, Math.pow(spread, 0.85) * 0.45);
+      const rib = Math.abs(k) > 0 && i % Math.max(2, Math.round(tailLen / 4)) === 0;
+      const tipColor = palette.fin.clone().lerp(palette.finTip, Math.pow(spread, 0.85) * 0.5);
+      if (rib) tipColor.lerp(palette.finRib, 0.38);
       tailFinVoxels.push({ x: -i, y, z: 0, color: tipColor });
     }
   }

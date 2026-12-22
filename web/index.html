@@ -24,8 +24,9 @@
         <button type="button" class="ghost-button" id="toggle-2d" aria-pressed="false" title="切换到 2D；2D 暂不支持布景" aria-label="切换渲染模式">2D 模式</button>
         <button type="button" class="ghost-button" id="camera-reset" title="回到默认视角">回到默认视角</button>
         <button type="button" class="ghost-button" id="sound" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 9c3-5 6 5 9 0s6 5 9 0M3 15c3-5 6 5 9 0s6 5 9 0"/></svg><span>水声</span></button>
+        <label class="volume-pick" for="water-volume">音量<input type="range" id="water-volume" min="0" max="100" value="55"><output id="water-level" for="water-volume">55%</output></label>
         <button type="button" class="ghost-button" id="night" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 14A8.5 8.5 0 0 1 10 4 8.5 8.5 0 1 0 20 14Z"/></svg><span>夜间</span></button>
-        <small class="app-version" id="app-version">V0.2 测试版</small>
+        <small class="app-version" id="app-version">V0.3 测试版</small>
       </div>
     </details>
   </div>
@@ -57,6 +58,7 @@
               <button type="button" class="stage-tool-button" id="play-mode" aria-pressed="false" title="让小鱼跟随手指或鼠标"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12c5-7 10-7 15 0-5 7-10 7-15 0Z"/><path d="m18 12 4-5v10l-4-5Z"/><circle cx="7.5" cy="11" r=".7" fill="currentColor" stroke="none"/></svg><span class="button-label">逗鱼</span></button>
             </div>
             <div class="stage-tools">
+              <button type="button" id="lens" class="stage-tool-button" hidden>看整缸</button>
               <button type="button" class="stage-tool-button" id="focus-view" aria-pressed="false" title="收起工具，静静看鱼" aria-label="静静看"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 9V5h4m8 0h4v4M4 15v4h4m8 0h4v-4"/><path d="M8 12c2-3 4 3 6 0s3 0 3 0"/></svg><span class="button-label">静静看</span></button>
               <button type="button" class="stage-tool-button" id="take-photo" title="为当前鱼缸留个影" aria-label="留个影"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6 9.5 4h5L16 6h4a1 1 0 0 1 1 1v12H3V7a1 1 0 0 1 1-1h4Z"/><circle cx="12" cy="12.5" r="3.5"/></svg><span class="button-label">留个影</span></button>
               <button type="button" class="icon-button" id="fullscreen" title="全屏" aria-label="全屏查看鱼缸"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
@@ -65,11 +67,11 @@
           <canvas id="tank" tabindex="0" aria-label="鱼缸：轻触水面，看见涟漪回应；按空格或投食按钮喂食，点鱼查看成长；2D 暂不支持布景"></canvas>
     <div class="decor-float" id="decor-float" role="group" aria-label="选中造景的操作" hidden>
       <span class="decor-float-name" id="decor-float-name">选中造景</span>
-      <button type="button" class="chip-button decor-float-legacy" data-decor-action="rotate" hidden>转向</button>
+      <button type="button" class="chip-button" data-decor-action="rotate">转向</button>
       <button type="button" class="chip-button decor-float-legacy" data-decor-action="scale-down" hidden>小一点</button>
       <button type="button" class="chip-button decor-float-legacy" data-decor-action="scale-up" hidden>大一点</button>
       <button type="button" class="chip-button decor-float-legacy" data-decor-action="reshuffle" hidden>换个造型</button>
-      <button type="button" class="chip-button decor-float-legacy" data-decor-action="undo" hidden>撤销</button>
+      <button type="button" class="chip-button" data-decor-action="undo">撤销</button>
       <button type="button" class="chip-button decor-float-legacy" data-decor-action="delete" hidden>移走</button>
       <div class="decor-nudges" role="group" aria-label="微调造景位置">
         <button type="button" class="chip-button" data-decor-nudge="-0.025,0" aria-label="向左移动"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12H4m6-6-6 6 6 6"/></svg></button>
@@ -90,8 +92,11 @@
         </div>
 
         <section class="tools" aria-label="鱼缸工具">
+    <div class="feeding-pair">
     <button type="button" id="feed" class="tool primary"><span class="tool-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m9 4 3 3-6 6-3-3 6-6Z"/><path d="m13 13 1 1m3-3 1 1m-6 5 1 1m5-1 1 1"/></svg></span><b>喂一点</b><small>看它们游过来</small></button>
+    <button type="button" id="aim-feed" aria-label="选择定点投喂位置" title="点选撒食位置" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg>定点</button></div>
     <button type="button" id="add-fish" class="tool"><span class="tool-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12c5-7 10-7 15 0-5 7-10 7-15 0Z"/><path d="m18 12 4-5v10l-4-5Z"/><circle cx="7.5" cy="11" r=".7" fill="currentColor" stroke="none"/></svg></span><b>添条小鱼</b><small id="fish-counter">3 位小伙伴</small></button>
+    <button type="button" id="undo-fish" class="ghost-button" hidden>撤销添鱼</button>
     <button type="button" id="add-plant" class="tool" data-tool-context="decor"><span class="tool-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 21V5m0 7C5 12 4 7 5 4c5 0 7 4 7 8Zm0 5c7 0 8-5 7-8-5 0-7 4-7 8Z"/></svg></span><b>种株水草</b><small id="plant-counter">水草 6 / 14</small></button>
     <button type="button" id="add-rock" class="tool" data-tool-context="decor"><span class="tool-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m3 19 3-9 6-6 6 5 3 10H3Z"/><path d="m6 10 8 3-2-9m2 9 4-4m-4 4-2 6"/></svg></span><b>放块石头</b><small id="rock-counter">石头 2 / 10</small></button>
     <button type="button" id="add-wood" class="tool" data-tool-context="decor"><span class="tool-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 20 1-8 4-3 2-6 3 1-1 7 5 4-1 5H5Z"/><path d="m7 20 3-7 4-2m-4 2 5 4"/></svg></span><b>沉一根木</b><small id="wood-counter">沉木 1 / 6</small></button>
@@ -115,6 +120,7 @@
           </div>
           <button class="ghost-button small" id="detail-rename" type="button">改名</button>
         </div>
+        <button id="follow-fish" class="outline small" type="button">跟着它游</button>
         <p class="detail-personality" id="detail-personality"></p>
         <dl class="facts">
           <div><dt>鱼龄</dt><dd id="detail-age">1 天</dd></div>
@@ -189,6 +195,10 @@
   <p id="photo-privacy">图片在本机生成，不由 MoFish 上传。喜欢的话，保存到自己的设备。</p>
   <div class="photo-layout">
     <div class="photo-well"><img class="photo-preview" id="photo-preview" alt="当前鱼缸的留影预览"></div>
+    <div class="print-options">
+      <label>取景 <select id="photo-aspect"><option value="original">原画幅</option><option value="landscape">横版 4∶3</option><option value="portrait">竖版 3∶4</option><option value="square">方形</option></select></label>
+      <label><input type="checkbox" id="photo-caption" checked> 保留题字</label>
+    </div>
     <p id="photo-status" class="note" role="status" aria-live="polite">正在为这一刻留影…</p>
     <div class="photo-actions"><button type="button" class="outline" id="photo-retake">重拍一张</button><a class="solid" id="photo-download" download="MoFish.png" aria-disabled="true">保存图片</a><button type="button" class="outline" id="photo-share" hidden>分享图片</button></div>
   </div>
@@ -225,11 +235,12 @@
 
 <dialog id="fish-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">认识这位小伙伴</p><h2 id="fish-title"></h2><p id="fish-info"></p><label for="fish-name">给它一个名字</label><input id="fish-name" maxlength="16" autocomplete="off"><button class="solid" id="rename">保存名字</button></dialog>
 
-<dialog id="species-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">新的小伙伴</p><h2>想请哪种小鱼回家？</h2><div class="species-grid" id="species-options"></div><div class="storage-actions"><button class="outline" id="species-random">随机来一条</button></div></dialog>
+<dialog id="species-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">新的小伙伴</p><h2>想请哪种小鱼回家？</h2><div class="species-grid" id="species-options"></div>
+<section id="adoption" hidden><div id="new-fish-art"></div><h3 id="new-fish-name"></h3><p id="new-fish-note"></p><div class="storage-actions"><button type="button" id="choose-again" class="outline">再选选</button><button type="button" id="adopt" class="solid">请它入缸</button></div></section><div class="storage-actions"><button class="outline" id="species-random">随机看看</button></div></dialog>
 
-<dialog id="storage-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">存档与恢复</p><h2>把小鱼，好好留住。</h2><p>当前鱼缸保存在这个浏览器里，定时自动保存。清理浏览器数据前，请先导出存档。</p><div class="storage-actions"><button class="solid" id="export">导出存档</button><button class="outline" id="import">导入存档</button><input type="file" id="import-file" accept="application/json,.json" hidden></div><p class="note">登录账号后，鱼缸会自动同步到云端，在别的设备上登录同一账号即可接着养；不登录也可以继续用导出/导入在两台设备之间手动搬运。</p><details><summary>离线与安装</summary><p>支持的浏览器在首次加载完成后可离线使用，也可通过浏览器菜单“添加到主屏幕”。离线成长最多计算 24 小时，不会饿死。环境声音需要主动开启。</p></details><p id="offline-status" class="note">正在准备离线资源…</p><p class="note" id="import-note">导入会替换当前鱼缸，请先导出备份。旧版存档会自动升级，鱼的名字、成长和喂食记录都会保留。</p></dialog>
+<dialog id="storage-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">存档与恢复</p><h2>把小鱼，好好留住。</h2><p>当前鱼缸保存在这个浏览器里，定时自动保存。清理浏览器数据前，请先导出存档。</p><div class="storage-actions"><button class="solid" id="export">导出存档</button><button class="outline" id="import">导入存档</button><input type="file" id="import-file" accept="application/json,.json" hidden></div><p class="note">登录账号后，鱼缸会自动同步到云端，在别的设备上登录同一账号即可接着养；不登录也可以继续用导出/导入在两台设备之间手动搬运。</p><details><summary>离线与安装</summary><p>支持的浏览器在首次加载完成后可离线使用，也可通过浏览器菜单“添加到主屏幕”。离线成长最多计算 24 小时，不会饿死。环境声音需要主动开启。</p></details><section id="guest-rescue" hidden><h3>本机存档保护</h3><p id="rescue-message" role="status"></p><div class="storage-actions"><button id="original-save" type="button" class="outline">导出原件</button><button id="open-latest" type="button" class="outline">打开最新存档</button></div><div id="guest-copies"></div></section><p id="offline-status" class="note">正在准备离线资源…</p><p class="note" id="import-note">导入会替换当前鱼缸，请先导出备份。旧版存档会自动升级，鱼的名字、成长和喂食记录都会保留。</p></dialog>
 
-<dialog id="account-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">MoFish 账号</p><h2 id="account-title">把小鱼带到别的设备</h2><p class="dialog-lead">用邮箱注册后，鱼缸会保存在云端，换电脑或手机都能接着养。游客模式随时可用，不上传任何数据。</p><p id="cloud-off-note" class="note warn-note" hidden></p><p class="note qa-note" data-qa-note hidden>Phase C 测试账号与 Phase A 的账号和存档相互独立，仅用于当前测试环境。</p><p id="account-notice" class="notice" hidden role="status" aria-live="polite"></p>
+<dialog id="account-dialog"><form method="dialog"><button class="close" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form><p class="eyebrow">MoFish 账号</p><h2 id="account-title">把小鱼带到别的设备</h2><p class="dialog-lead">用邮箱注册后，鱼缸会保存在云端，换电脑或手机都能接着养。游客模式随时可用，不上传任何数据。</p><p id="cloud-off-note" class="note warn-note" hidden></p><p class="note qa-note" data-qa-note hidden>共养测试区与最早的个人版分别保存账号和鱼缸。</p><p id="account-notice" class="notice" hidden role="status" aria-live="polite"></p>
 <section id="auth-panel">
 <div class="auth-tabs" role="tablist"><button type="button" role="tab" data-auth-tab="signin" aria-selected="true">登录</button><button type="button" role="tab" data-auth-tab="signup" aria-selected="false">注册</button></div>
 <label for="auth-email">邮箱</label><input id="auth-email" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com">
@@ -244,7 +255,7 @@
 <div id="conflict-box" class="conflict" hidden><h3>需要你决定：保留哪一份存档</h3><pre id="conflict-summary" class="conflict-summary"></pre><div class="storage-actions"><button class="solid" id="conflict-keep-cloud">采用云端存档</button><button class="outline" id="conflict-keep-local">用本机覆盖云端</button><button class="outline" id="conflict-later">稍后决定</button></div><p class="note">两份都不会被静默删除：没有采用的那一份会留成本机备份，可以随时导出。</p></div>
 <div id="backups-box" class="backups" hidden><h3>本机备份</h3><ul id="backup-list"></ul><button class="outline" id="backup-export">导出最近一份备份</button></div>
 <p class="note">退出登录会回到本机的游客存档，云端存档不受影响。清除浏览器数据会同时删除本机缓存与游客存档。</p>
-<details><summary>隐私与安全</summary><p>鱼缸数据存放在 Supabase，由行级安全和成员权限控制访问；共享缸只向获授权伙伴开放，观看角色不能编辑；本机只保存会话令牌与缓存。未配置云端时不会发出任何网络请求。管理密钥（service_role）不会也不应出现在网页里。</p></details>
+<details><summary>隐私与安全</summary><p>只有受邀的伙伴能进入共享鱼缸。仅观看的伙伴不能改动鱼缸。退出后，本机仍会保留账号缓存，可在这里单独清除。</p></details>
 <button type="button" class="link-button danger" id="session-forget">清除本机该账号缓存</button>
 </section>
 <section id="reset-panel" hidden><p id="reset-hint" class="note"></p><label for="reset-password">新密码</label><input id="reset-password" type="password" autocomplete="new-password" placeholder="至少 6 位"><div class="storage-actions"><button class="solid" id="reset-save">保存新密码</button><button class="outline" id="reset-later">稍后设置</button></div><p class="note">设置完新密码后会自动继续使用这个账号。</p></section>

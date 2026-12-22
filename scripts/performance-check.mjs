@@ -55,7 +55,7 @@ function help() {
     'MoFish 本地渲染基准：',
     '  node scripts/performance-check.mjs --dir <静态目录> --out <JSON> --mode baseline|candidate|soak',
     '  baseline/candidate：每场景预热 10 秒，默认采样 60 秒 × 3 次；',
-    '  soak：默认持续 900 秒，包含 20 轮 2D/3D/画质切换及 50 次造景换型。',
+    '  soak：默认持续 900 秒，包含 30 轮 2D/3D/画质切换及 100 次造景换型。',
     '  可用 --samples N、--seconds N 覆盖对应时长。'
   ].join('\n'));
 }
@@ -558,27 +558,40 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
     if (initial.state?.fish !== 12 || initial.state?.decor !== state.decor.length) {
       throw new Error(`soak 存档未加载：${JSON.stringify(initial.state)}`);
     }
-    await warmup(page, 10);
+    const unselected = await warmup(page, 10);
     await evaluate(page, `document.getElementById('aquarium')?.scrollIntoView({block:'center'})`);
     // Warm lazy shader/selection resources before comparing memory. A first-use
     // upload is bounded initialization, not a retained-resource leak.
-    await evaluate(page, `(() => {
+    const selectionFrame = await evaluate(page, `(() => {
       document.getElementById('mode-decor').click();
       const picker=document.getElementById('decor-picker');
       picker.value=window.__mofish.state.decor[0].id;
       picker.dispatchEvent(new Event('change',{bubbles:true}));
-      return true;
+      return window.__mofish.performanceInfo.frames;
     })()`);
-    await sleep(750);
+    // Slow software rendering can take longer than a fixed delay to draw
+    // the selection ring. Check the actual frame counter before dismissing it.
+    await waitFor(page, `window.__mofish.editMode === 'decor'
+      && window.__mofish.selectedDecor === window.__mofish.state.decor[0].id
+      && window.__mofish.performanceInfo.frames >= ${selectionFrame + 2}`);
+    const selected = await captureAppSnapshot(page);
     await evaluate(page, `document.getElementById('mode-view').click()`);
-    await evaluate(page, `(() => {const q=document.getElementById('quality');q.value='high';q.dispatchEvent(new Event('change'));})()`);
-    await sleep(750);
+    const highFrame = await evaluate(page, `(() => {
+      const q=document.getElementById('quality');
+      q.value='high';
+      q.dispatchEvent(new Event('change'));
+      return window.__mofish.performanceInfo.frames;
+    })()`);
+    await waitFor(page, `window.__mofish.quality === 'high'
+      && window.__mofish.performanceInfo.frames >= ${highFrame + 2}`);
     await evaluate(page, `(() => {const q=document.getElementById('quality');q.value='auto';q.dispatchEvent(new Event('change'));})()`);
     await warmup(page, 15);
     await page.send('HeapProfiler.enable');
     await page.send('HeapProfiler.collectGarbage');
     const beforeMetrics = await getPageMetrics(page);
     const before = await captureAppSnapshot(page);
+    record.warmupResources = { unselected:unselected.resourceInfo, selected:selected.resourceInfo, ready:before.resourceInfo };
+    console.log('造景选中前、选中时、预热完成：', JSON.stringify(record.warmupResources));
     const initialDecorJson = await evaluate(page, `JSON.stringify(window.__mofish.state.decor)`);
     const initialDecor = JSON.parse(initialDecorJson);
     const targetDecor = initialDecor[0];
@@ -591,8 +604,8 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
     const actionLog = [];
     const resourceSnapshots = [];
     const metricIntervals = [];
-    const cycleTimes = Array.from({length:20}, (_,index) => Math.floor((index + 1) * seconds * 0.55 / 20));
-    const reshuffleTimes = Array.from({length:50}, (_,index) => Math.floor(seconds * 0.45 + (index + 1) * seconds * 0.45 / 50));
+    const cycleTimes = Array.from({length:30}, (_,index) => Math.floor((index + 1) * seconds * 0.55 / 30));
+    const reshuffleTimes = Array.from({length:100}, (_,index) => Math.floor(seconds * 0.45 + (index + 1) * seconds * 0.45 / 100));
     let cycleIndex = 0;
     let reshuffleIndex = 0;
     let lastMetricAt = 0;
@@ -624,7 +637,7 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
       record.updatedAt = new Date().toISOString();
       writeJsonIncremental(output, record);
       if (elapsed - lastLogAt >= 30) {
-        console.log(`  soak ${Math.round(elapsed)}/${seconds}s · 切换 ${cycleIndex}/20 · 造景 ${reshuffleIndex}/50`);
+        console.log(`  soak ${Math.round(elapsed)}/${seconds}s · 切换 ${cycleIndex}/30 · 造景 ${reshuffleIndex}/100`);
         lastLogAt = elapsed;
       }
     }
@@ -720,9 +733,9 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
 
     while (Number(process.hrtime.bigint() - start) / 1e9 < seconds) {
       const elapsed = Number(process.hrtime.bigint() - start) / 1e9;
-      if (cycleIndex < 20 && elapsed >= cycleTimes[cycleIndex]) {
+      if (cycleIndex < 30 && elapsed >= cycleTimes[cycleIndex]) {
         await cycleRendererAndQuality(cycleIndex + 1);
-      } else if (cycleIndex === 20 && reshuffleIndex < 50 && elapsed >= reshuffleTimes[reshuffleIndex]) {
+      } else if (cycleIndex === 30 && reshuffleIndex < 100 && elapsed >= reshuffleTimes[reshuffleIndex]) {
         if (reshuffleIndex === 0) await selectOriginalDecor();
         await reshuffleAndUndo(reshuffleIndex + 1);
       }
@@ -730,7 +743,7 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
       await sleep(500);
     }
 
-    if (cycleIndex !== 20 || reshuffleIndex !== 50) throw new Error(`soak 操作不完整：切换 ${cycleIndex}/20，造景 ${reshuffleIndex}/50`);
+    if (cycleIndex !== 30 || reshuffleIndex !== 100) throw new Error(`soak 操作不完整：切换 ${cycleIndex}/30，造景 ${reshuffleIndex}/100`);
     const finalStateJson = await evaluate(page, `JSON.stringify(window.__mofish.state.decor)`);
     if (finalStateJson !== initialDecorJson) throw new Error('soak 最终 decor JSON 与初始存档不一致');
     if (await evaluate(page, `window.__mofish.renderer`) !== '3d') throw new Error('soak 结束时渲染器不是 3D');
@@ -787,7 +800,7 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
 
 async function launchBrowser(chromePath, profileDir) {
   const args = [
-    '--headless=new', '--mute-audio', '--disable-gpu', '--hide-scrollbars',
+    '--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--mute-audio', '--disable-gpu', '--hide-scrollbars',
     '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader',
     '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'
@@ -874,7 +887,7 @@ async function main() {
     if (args.mode === 'soak') {
       const prefs = args.mode === 'baseline' ? { renderer:'3d',quality:'high' } : null;
       const result = await runSoak({browser:browserRun.browser,debugPort:browserRun.port,previewUrl:preview.url,prefs,output,record,seconds});
-      if (!result.heapPass || !result.resourceRecovery.geometriesRecovered || !result.resourceRecovery.texturesRecovered || !result.decorJsonRestored || result.actionCounts.rendererQualityCycles !== 20 || result.actionCounts.decorReshuffles !== 50) {
+      if (!result.heapPass || !result.resourceRecovery.geometriesRecovered || !result.resourceRecovery.texturesRecovered || !result.decorJsonRestored || result.actionCounts.rendererQualityCycles !== 30 || result.actionCounts.decorReshuffles !== 100) {
         throw new Error('Stability acceptance failed; inspect soak resource/heap/action results.');
       }
     } else {

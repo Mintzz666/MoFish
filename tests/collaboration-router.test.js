@@ -137,3 +137,20 @@ test('autoShared defaults off and preserves the Phase B legacy session flow', as
   assert.equal(prepareCalls, 0);
   assert.deepEqual(router.shared.startCalls, []);
 });
+
+test('a failed personal opening is read-only and can be retried without logging out', async () => {
+  let attempts=0;
+  const router=makeRouter({autoShared:true,preparePersonal:async()=>{
+    if(++attempts===1)throw Error('unavailable');
+    return {ok:true,data:{aquarium_id:'mine'}};
+  }});
+  const session={user:{id:'alice'}};
+  assert.equal((await router.engine.setSession(session)).ok,false);
+  assert.equal(router.engine.canEdit,false);
+  assert.equal(router.engine.snapshot.status,'error');
+  assert.equal(router.engine.snapshot.user.id,'alice');
+  assert.equal((await router.engine.syncNow()).ok,true);
+  assert.equal(router.engine.canEdit,true);
+  assert.equal(router.engine.isShared,true);
+  assert.deepEqual(router.shared.startCalls,[{session,aquariumId:'mine'}]);
+});

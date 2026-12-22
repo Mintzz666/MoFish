@@ -1716,3 +1716,24 @@ test('成长结算在途时吃到的食物，去抖到期后仍继续补交', as
   assert.equal(h.engine.pendingFeeds, 0);
   assert.equal(h.current.fish[0].meals, 1);
 });
+
+test('不能写入待同步副本时，不以新数据覆盖原有缓存，优先保留可导出的备份', async () => {
+  const h=createHarness();
+  const {session}=await h.register();
+  await h.engine.setSession(session);
+  const id=h.engine.snapshot.aquariumId, uid=session.user.id;
+  const original=h.store.readAccountState(uid,id);
+  const write=h.store.writePending.bind(h.store);
+  h.store.writePending=()=>false;
+  h.setOnline(false);
+  h.current.fish[0].name='断网的改名';
+  assert.equal(h.engine.persistLocal(),false);
+  h.engine.markDirty();
+  assert.equal(h.engine.snapshot.cacheFailed,true);
+  assert.equal(h.store.readAccountState(uid,id).fish[0].name,original.fish[0].name);
+  assert.equal(h.store.listBackups(uid,id).at(-1).state.fish[0].name,'断网的改名');
+  h.store.writePending=write;
+  assert.equal(h.engine.persistLocal(),true);
+  assert.equal(h.engine.snapshot.cacheFailed,false);
+  assert.equal(h.store.readPending(uid,id).state.fish[0].name,'断网的改名');
+});

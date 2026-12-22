@@ -144,6 +144,13 @@ export function fishProportions(growth) {
  * 同种鱼的个体外观：主辅色、花纹、体长/体宽/鳍比例、游动节律都从持久 seed 派生。
  * 只读 look.seed / look.v，不修改存档；同一条鱼在任何设备、任何画质下都是同一副样子。
  */
+// Personality is a visual trait, not a saved reward or a new growth rule.
+export function temperament(fish) {
+  const rnd=mulberry32(hashSeed('swim:'+fish.id+':'+(fish.look?.seed??0)));
+  const pace=rnd(), curiosity=rnd(), shoal=rnd();
+  return {pace,curiosity,shoal,note:shoal>.69?'喜欢跟着伙伴一起游':curiosity>.66?'对靠近的手指格外好奇':pace>.54?'常常轻快地横穿水面':'喜欢慢慢游，偶尔歇一会儿'};
+}
+
 export function fishAppearance(fish) {
   const type = FISH_TYPE_BY_ID[normalizeSpeciesId(fish?.species)] || FISH_TYPES[0];
   const seed = Number.isFinite(fish?.look?.seed) ? fish.look.seed >>> 0 : hashSeed(fish?.id ?? 'fish');
@@ -253,43 +260,43 @@ export function makeFish(index = 0, now = Date.now(), options = {}) {
  */
 const STARTER_LAYOUTS = [
   [
-    { kind: 'plant', type: 'vallis', x: 0.12, z: 0.16, scale: 1.0 },
-    { kind: 'plant', type: 'vallis', x: 0.21, z: 0.1, scale: 0.86 },
-    { kind: 'plant', type: 'rotala', x: 0.31, z: 0.14, scale: 0.95 },
-    { kind: 'rock', type: 'seiryu', x: 0.44, z: 0.3, scale: 1.0 },
-    { kind: 'rock', type: 'pebble', x: 0.56, z: 0.44, scale: 0.8 },
-    { kind: 'wood', type: 'branch', x: 0.74, z: 0.24, scale: 1.0 },
-    { kind: 'plant', type: 'anubias', x: 0.84, z: 0.3, scale: 0.95 },
-    { kind: 'plant', type: 'carpet', x: 0.5, z: 0.66, scale: 1.1 }
+    { kind: 'plant', type: 'vallis', x: 0.12, z: 0.16, scale: 1.24 },
+    { kind: 'plant', type: 'vallis', x: 0.21, z: 0.1, scale: 1.07 },
+    { kind: 'plant', type: 'rotala', x: 0.31, z: 0.14, scale: 1.18 },
+    { kind: 'rock', type: 'seiryu', x: 0.44, z: 0.3, scale: 1.12 },
+    { kind: 'rock', type: 'pebble', x: 0.56, z: 0.44, scale: 0.9 },
+    { kind: 'wood', type: 'branch', x: 0.74, z: 0.24, scale: 1.29 },
+    { kind: 'plant', type: 'anubias', x: 0.84, z: 0.3, scale: 1.18 },
+    { kind: 'plant', type: 'carpet', x: 0.5, z: 0.66, scale: 1.36 }
   ],
   [
-    { kind: 'plant', type: 'fern', x: 0.16, z: 0.12, scale: 1.05 },
-    { kind: 'plant', type: 'carpet', x: 0.28, z: 0.62, scale: 1.15 },
-    { kind: 'rock', type: 'sandstone', x: 0.36, z: 0.26, scale: 1.05 },
-    { kind: 'rock', type: 'slate', x: 0.5, z: 0.34, scale: 0.95 },
-    { kind: 'plant', type: 'vallis', x: 0.63, z: 0.12, scale: 1.1 },
-    { kind: 'wood', type: 'stump', x: 0.72, z: 0.32, scale: 0.95 },
-    { kind: 'plant', type: 'moss', x: 0.8, z: 0.2, scale: 1.0 },
-    { kind: 'plant', type: 'vallis', x: 0.9, z: 0.16, scale: 0.9 }
+    { kind: 'plant', type: 'fern', x: 0.16, z: 0.23, scale: 1.3 },
+    { kind: 'plant', type: 'carpet', x: 0.28, z: 0.62, scale: 1.43 },
+    { kind: 'rock', type: 'sandstone', x: 0.36, z: 0.26, scale: 1.18 },
+    { kind: 'rock', type: 'slate', x: 0.44, z: 0.49, scale: 1.06 },
+    { kind: 'plant', type: 'vallis', x: 0.63, z: 0.12, scale: 1.36 },
+    { kind: 'wood', type: 'stump', x: 0.72, z: 0.32, scale: 1.23 },
+    { kind: 'plant', type: 'moss', x: 0.8, z: 0.6, scale: 1.24 },
+    { kind: 'plant', type: 'vallis', x: 0.9, z: 0.16, scale: 1.12 }
   ],
   [
-    { kind: 'wood', type: 'branch', x: 0.2, z: 0.16, scale: 1.05 },
-    { kind: 'plant', type: 'anubias', x: 0.3, z: 0.24, scale: 1.0 },
-    { kind: 'plant', type: 'rotala', x: 0.42, z: 0.12, scale: 0.95 },
-    { kind: 'rock', type: 'lava', x: 0.55, z: 0.3, scale: 1.0 },
-    { kind: 'rock', type: 'pebble', x: 0.62, z: 0.46, scale: 0.85 },
-    { kind: 'plant', type: 'fern', x: 0.8, z: 0.18, scale: 1.1 },
-    { kind: 'plant', type: 'carpet', x: 0.7, z: 0.64, scale: 1.05 }
+    { kind: 'wood', type: 'branch', x: 0.2, z: 0.16, scale: 1.35 },
+    { kind: 'plant', type: 'anubias', x: 0.3, z: 0.24, scale: 1.24 },
+    { kind: 'plant', type: 'rotala', x: 0.42, z: 0.12, scale: 1.18 },
+    { kind: 'rock', type: 'lava', x: 0.55, z: 0.3, scale: 1.12 },
+    { kind: 'rock', type: 'pebble', x: 0.62, z: 0.46, scale: 0.95 },
+    { kind: 'plant', type: 'fern', x: 0.8, z: 0.18, scale: 1.36 },
+    { kind: 'plant', type: 'carpet', x: 0.7, z: 0.64, scale: 1.3 }
   ],
   [
-    { kind: 'plant', type: 'carpet', x: 0.18, z: 0.6, scale: 1.1 },
-    { kind: 'rock', type: 'seiryu', x: 0.3, z: 0.28, scale: 1.1 },
-    { kind: 'plant', type: 'moss', x: 0.38, z: 0.19, scale: 1.0 },
-    { kind: 'wood', type: 'stump', x: 0.52, z: 0.24, scale: 1.0 },
-    { kind: 'plant', type: 'vallis', x: 0.66, z: 0.12, scale: 1.0 },
-    { kind: 'plant', type: 'vallis', x: 0.75, z: 0.18, scale: 0.9 },
-    { kind: 'rock', type: 'sandstone', x: 0.86, z: 0.34, scale: 0.95 },
-    { kind: 'plant', type: 'rotala', x: 0.94, z: 0.2, scale: 0.95 }
+    { kind: 'plant', type: 'carpet', x: 0.18, z: 0.6, scale: 1.36 },
+    { kind: 'rock', type: 'seiryu', x: 0.3, z: 0.28, scale: 1.23 },
+    { kind: 'plant', type: 'moss', x: 0.38, z: 0.19, scale: 1.24 },
+    { kind: 'wood', type: 'stump', x: 0.46, z: 0.42, scale: 1.29 },
+    { kind: 'plant', type: 'vallis', x: 0.66, z: 0.12, scale: 1.24 },
+    { kind: 'plant', type: 'vallis', x: 0.75, z: 0.18, scale: 1.12 },
+    { kind: 'rock', type: 'sandstone', x: 0.86, z: 0.34, scale: 1.06 },
+    { kind: 'plant', type: 'rotala', x: 0.9, z: 0.18, scale: 1.18 }
   ]
 ];
 

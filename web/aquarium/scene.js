@@ -18,6 +18,29 @@ export const TANK = Object.freeze({
   front: 1.1
 });
 
+// A tap selects a column on the water. Project it from the actual camera
+// after orbit/zoom. Vertical position controls depth when tapping below the rim.
+export function feedingPoint(camera, u, v) {
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(2*u-1, 1-2*v),camera);
+  const y = TANK.waterY - .04;
+  const xLimit=TANK.width/2-.2, zLimit=TANK.depth/2-.23;
+  const point = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-y),new THREE.Vector3());
+  if (point && Math.abs(point.x)<=xLimit && Math.abs(point.z)<=zLimit) return point;
+  // Intersect the vertical screen column with the food's surface height.
+  const normal = new THREE.Vector3(1,0,(2*u-1)/camera.projectionMatrix.elements[0]).applyQuaternion(camera.quaternion);
+  const origin=camera.position;
+  const target=new THREE.Vector3(0,y,THREE.MathUtils.clamp((v-.5)*TANK.depth,-zLimit,zLimit));
+  const offset=normal.dot(origin)-normal.dot(target);
+  if(Math.abs(normal.x)>.0001) target.x=offset/normal.x;
+  if (Math.abs(target.x)>xLimit || Math.abs(normal.x)<=.0001) {
+    target.x=THREE.MathUtils.clamp(target.x,-xLimit,xLimit);
+    if (Math.abs(normal.z)>.0001) target.z+= (offset-normal.x*target.x)/normal.z;
+    target.z=THREE.MathUtils.clamp(target.z,-zLimit,zLimit);
+  }
+  return target;
+}
+
 export function sandHeightAt(x, z) {
   return TANK.sandY + Math.sin(x * 1.1 + z * 0.7) * 0.035 + Math.sin(x * 2.3 - z * 1.4) * 0.018 + 0.02;
 }
@@ -315,6 +338,26 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   backWall.position.set(0, TANK.height / 2, -TANK.depth / 2 - GLASS_THICKNESS - 0.015);
   tankGroup.add(backWall);
 
+  // Sample the adjacent edge of the existing backdrop on the inside of each
+  // pane. From outside the tank the glass must remain transparent.
+  const sideTint = new THREE.MeshBasicMaterial({
+    map: backdropSurface.texture, transparent: true, opacity: .68,
+    depthWrite: false, toneMapped: false, fog: false
+  });
+  for (const sign of [-1, 1]) {
+    const g = new THREE.PlaneGeometry(TANK.depth, TANK.waterY);
+    const uv = g.getAttribute('uv');
+    for (let i=0; i<uv.count; i++) {
+      const u=uv.getX(i);
+      uv.setXY(i, sign<0 ? (1-u)*.19 : 1-u*.19, uv.getY(i)*TANK.waterY/TANK.height);
+    }
+    const reflection = new THREE.Mesh(g, sideTint);
+    reflection.position.set(sign*TANK.width/2, TANK.waterY/2, 0);
+    reflection.rotation.y = -sign * Math.PI / 2;
+    reflection.renderOrder = -1;
+    tankGroup.add(reflection);
+  }
+
   // 沙面：轻微起伏，顶点色做深浅过渡，接收阴影。
   const sandGeo = new THREE.PlaneGeometry(TANK.width, TANK.depth, 48, 26);
   sandGeo.rotateX(-Math.PI / 2);
@@ -340,6 +383,36 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   sand.position.set(0, TANK.sandY, 0);
   sand.userData.kind = 'sand';
   tankGroup.add(sand);
+
+  // Bake contact shade into the existing floor grid only after a layout
+  // change. This also anchors plants when dynamic shadows are switched off.
+  const sandAttribute = sandGeo.getAttribute('color');
+  let previousFootprints = '';
+  function shadeFootprints(nodes) {
+    const footprints = [];
+    for (const node of nodes) {
+      const { position, scale } = node.group;
+      const { min, max } = node.group.userData.geometry.boundingBox;
+      const radius = THREE.MathUtils.clamp((max.x-min.x + max.z-min.z)*.3*scale.x, .13, .52);
+      footprints.push([position.x, position.z, radius]);
+    }
+    const signature = JSON.stringify(footprints);
+    if (previousFootprints === signature) return;
+    previousFootprints = signature;
+    const shade = new Float32Array(sandPos.count);
+    for (const [cx,cz,r] of footprints) {
+      for (let i=0; i<sandPos.count; i++) {
+        const dx=sandPos.getX(i)-cx, dz=sandPos.getZ(i)-cz;
+        const weight=1-(dx*dx+dz*dz)/(r*r*1.8);
+        if (weight>0) shade[i]=Math.max(shade[i],weight*weight);
+      }
+    }
+    for (let i=0; i<shade.length; i++) {
+      const k=1-.47*shade[i];
+      sandAttribute.setXYZ(i,sandColors[i*3]*k,sandColors[i*3+1]*k,sandColors[i*3+2]*k);
+    }
+    sandAttribute.needsUpdate = true;
+  }
 
   // 沙面碎卵石：固定种子，刷新/切换画质都保持同一批（不进入存档，也不影响操作）
   let pebbles = null;
@@ -438,6 +511,20 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   // ---------------------------------------------------------------- 相机控制
   const cameraState = { yaw: 0, pitch: 0.32, distance: 5.1, target: new THREE.Vector3(0, 0.98, 0) };
   let fitScale = 1;
+  // Independent framing leaves the player's original orbit untouched.
+  let framing='tank', subject=null, subjectSize=0, blend=0, closeZoom=1, pan=0;
+  const centre=new THREE.Vector3(0,1.12,0), aim=new THREE.Vector3();
+  function setFraming(mode, point=null, size=0) {
+    framing=mode;
+    subject=point;
+    subjectSize=size;
+    closeZoom=1; pan=0;
+    if(reduceMotion)blend=mode==='tank'?0:1;
+    applyCamera(0);
+  }
+  const themeTint=new THREE.Color(0xffffff);
+  const accents = {default:0xffffff,mist:0xd6f2e5,dawn:0xffdaac,deep:0x8dd5ef,paper:0xffecd0};
+
   const LIMITS = { yaw: 0.62, pitchMin: 0.02, pitchMax: 0.62, distMin: 3.6, distMax: 7.2 };
   let night = 0;
   let nightTarget = 0;
@@ -454,6 +541,8 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   function setBackdrop(pref) {
     if (disposed) return;
     const next = normalizeBackdrop(pref);
+    themeTint.setHex(accents[next.presetId]??0xffffff);
+    applyNight(night);
     const serial = ++backdropSerial;
     const { canvas: wallCanvas, ctx: wallCtx, texture: wallTexture } = backdropSurface;
     if (!wallCtx) return;
@@ -478,24 +567,45 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     img.src = next.dataUrl;
   }
 
-  function applyCamera() {
+  function applyCamera(dt=0) {
     const yaw = cameraState.yaw;
     const pitch = cameraState.pitch;
     const d = cameraState.distance * fitScale;
     const x = Math.sin(yaw) * Math.cos(pitch) * d;
     const y = cameraState.target.y + Math.sin(pitch) * d;
     const z = Math.cos(yaw) * Math.cos(pitch) * d + 0.15;
-    camera.position.set(x, y, z);
-    camera.lookAt(cameraState.target);
+    const targetBlend=framing==='tank'?0:1;
+    blend=THREE.MathUtils.damp(blend,targetBlend,6,dt);
+    if(Math.abs(blend-targetBlend)<0.002)blend=targetBlend;
+    const follow=framing==='fish'&&subject;
+    // The lens stays in front of the near pane. Portrait crops the sides
+    // rather than fitting a landscape tank into a narrow letterbox.
+    if(framing!=='tank'){
+      const rate=reduceMotion?1:1-Math.exp(-dt*(follow?5.5:2.3));
+      const narrow = !follow && subject && camera.aspect < .92;
+      const anchorX = follow ? subject.x : narrow ? subject.x * .88 : 0;
+      centre.x+= (THREE.MathUtils.clamp(anchorX+pan,-2.1,2.1)-centre.x)*rate;
+      centre.y+= ((follow?THREE.MathUtils.clamp(subject.y,.45,2.0):1.1)-centre.y)*rate;
+      centre.z+= ((follow?subject.z:0)-centre.z)*rate;
+    }
+    const distance=(follow?Math.max(1.35,subjectSize*1.65,(.55+subjectSize*1.85)/Math.max(.45,camera.aspect)):Math.min(3.35,4.85/Math.max(1.6,camera.aspect)))*closeZoom;
+    const closeZ=Math.max(1.44,centre.z+distance);
+    camera.position.set(THREE.MathUtils.lerp(x,centre.x,blend),
+      THREE.MathUtils.lerp(y,centre.y+.16,blend),THREE.MathUtils.lerp(z,closeZ,blend));
+    aim.copy(cameraState.target).lerp(centre,blend);
+    camera.lookAt(aim);
+    scene.fog.density=THREE.MathUtils.lerp(.046/fitScale,.042,blend);
   }
   applyCamera();
 
   function orbit(dx, dy) {
+    if(framing!=='tank'){pan=THREE.MathUtils.clamp(pan-dx*3,-1.74,1.74);return;}
     cameraState.yaw = clamp(cameraState.yaw + dx * 0.85, -LIMITS.yaw, LIMITS.yaw);
     cameraState.pitch = clamp(cameraState.pitch + dy * 0.6, LIMITS.pitchMin, LIMITS.pitchMax);
     applyCamera();
   }
   function zoom(factor) {
+    if(framing!=='tank'){closeZoom=THREE.MathUtils.clamp(closeZoom*factor,.78,1.22);return;}
     cameraState.distance = clamp(cameraState.distance * factor, LIMITS.distMin, LIMITS.distMax);
     applyCamera();
   }
@@ -572,16 +682,23 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     caustics.material.uniforms.uColor.value.copy(from.caustic).lerp(to.caustic, value);
     for (const mat of shaftMats) mat.uniforms.uNight.value = value;
     wallMat.color.copy(from.wall).lerp(to.wall, value);
+    sideTint.color.copy(wallMat.color).lerp(themeTint, .12);
     sand.material.color.copy(from.sand).lerp(to.sand, value);
     pebbles.material.color.copy(from.pebbles).lerp(to.pebbles, value);
     moteMat.color.copy(from.mote).lerp(to.mote, value);
     moteMat.opacity = 0.5 - value * 0.14;
+    const strength=1-value*.63;
+    scene.fog.color.lerp(themeTint,.16*strength);
+    key.color.lerp(themeTint,.25*strength);
+    sand.material.color.lerp(themeTint,.20*strength);
+    waterMat.uniforms.uColor.value.lerp(themeTint,.24*strength);
     glassTank.setNight(value);
   }
   applyNight(0);
 
   function update(dt, time) {
     elapsed = time;
+    if(framing!=='tank'||blend>0)applyCamera(dt);
     if (night !== nightTarget) {
       const step = Math.min(1, dt * 1.6);
       applyNight(night + (nightTarget - night) * step);
@@ -646,7 +763,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     renderer, scene, camera, tankGroup, sand, glass, water, caustics,
     blobMaterial: blobMat, shadowTexture: shadowTex,
     settings, cameraState,
-    orbit, zoom, resetCamera, resize, update, captureFrame, setNight, setBackdrop, setEffectsLevel, dispose, addRipple,
+    shadeFootprints, setFraming, orbit, zoom, resetCamera, resize, update, captureFrame, setNight, setBackdrop, setEffectsLevel, dispose, addRipple,
     get elapsed() { return elapsed; },
     get night() { return night; },
     get effectsLevel() { return currentEffectsLevel; }

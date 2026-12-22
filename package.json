@@ -1,6 +1,6 @@
 {
   "name": "mofish",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,6 +11,7 @@
     "start": "npm run build && npm run preview",
     "preview": "node scripts/serve.mjs --dir dist --port 5173",
     "build": "node build.mjs",
+    "build:portable": "node scripts/build-portable.mjs",
     "test:cloud": "node scripts/cloud-smoke.mjs",
     "test:cloud:b": "node scripts/cloud-smoke.mjs --phase=b",
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",

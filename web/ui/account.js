@@ -133,7 +133,9 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
   function renderSyncNotice() {
     const snap = engine.snapshot;
     if (!snap.user || (notice && notice.scope !== 'sync')) return;
-    if (snap.conflict) setNotice('本机与云端各有改动，请选择保留哪一份；放弃的版本会留作备份。', 'warn', 'sync');
+    if (engine.openingPersonal) setNotice('还没打开个人鱼缸，请点「立即同步」重试，或退出登录回到本机鱼缸。', 'warn', 'sync');
+    else if (snap.cacheFailed) setNotice('本机缓存失败，请保留此页、导出进度并释放空间。', 'error', 'sync');
+    else if (snap.conflict) setNotice('本机与云端各有改动，请选择保留哪一份；放弃的版本会留作备份。', 'warn', 'sync');
     else if (snap.status === STATUS.SIGNED_OUT) setNotice('登录状态已失效，本机改动已保留。请退出后重新登录，再继续同步。', 'warn', 'sync');
     else if (snap.status === STATUS.OFFLINE) setNotice('当前离线，进度先保存在本机；联网后会自动同步。', 'warn', 'sync');
     else if (snap.status === STATUS.ERROR) setNotice('暂时没有同步成功，本机改动已保留。请稍后重试同步。', 'warn', 'sync');
@@ -227,7 +229,10 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
         ? `${entry.state.decor.length} 件造景`
         : `${entry.state.plants} 株水草`;
       detail.textContent = `${entry.state.fish.length} 条鱼 · ${scenery}`;
-      li.append(label, detail);
+      const download = doc.createElement('button');
+      download.type='button';download.className='link-button';download.textContent='导出这份';
+      download.onclick=()=>doBackupExport(entry.key);
+      li.append(label, detail, download);
       li.dataset.backupKey = entry.key;
       els.backupList.append(li);
     }
@@ -254,7 +259,7 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
       els.cloudOff.hidden = cloudReady;
       els.cloudOff.textContent = cloudReady
         ? ''
-        : `未连接云端：${config?.problems?.join('；') || '未配置项目地址与公开 key'}。你现在可以在本机游玩，配置见 docs/CLOUD-SETUP.md。`;
+        : '未连接云端。这个版本在本机养鱼，换设备前请先导出存档。';
     }
     for (const el of [els.email, els.password, els.signIn, els.signUp, els.forgot]) {
       if (el) el.disabled = !cloudReady;
@@ -403,10 +408,12 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
   }
 
   async function doSignOut() {
+    if ((engine.isDirty || engine.pendingFeeds) && !engine.persistLocal() &&
+        !confirm('改动还没能保存，退出会丢失未保存的内容。取消后可先导出。仍要退出吗？')) return;
     const token = ++opToken;            // 让所有在途的登录/回调响应立即作废
     const res = await guard(() => auth.signOut());
     if (isStale(token)) return;
-    await engine.setSession(null);
+    await engine.setSession(null,{discard:true});
     if (isStale(token)) return;
     view = 'auto';
     store.clearAuthFlow?.();            // 重置链接状态跟着会话一起失效
@@ -458,11 +465,11 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
     }
   }
 
-  function doBackupExport() {
+  function doBackupExport(key) {
     const snap = engine.snapshot;
     if (!snap.user || !snap.aquariumId) return;
     const list = store.listBackups(snap.user.id, snap.aquariumId);
-    const usable = list[list.length - 1];
+    const usable = typeof key === 'string' ? list.find(row=>row.key===key) : list.filter(row=>row.state).at(-1);
     if (!usable?.state) { setNotice('没有可导出的备份。', 'warn'); return; }
     const blob = new Blob([JSON.stringify(usable.state, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);

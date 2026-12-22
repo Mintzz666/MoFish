@@ -1,32 +1,48 @@
-// 布景历史只保存布局；鱼、成长、账号状态始终来自当前存档。
 import { cloneState, validate } from './model.js';
 
-export function createDecorHistory({ getScope, limit = 20 }) {
+function same(a,b) {
+  if (!a || !b) return a === b;
+  return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
+}
+
+// One inverse per completed gesture. Never restore a previous room snapshot.
+export function createDecorHistory({getScope, limit=20}) {
   let scope;
-  const entries = [];
+  const entries=[];
   function checkScope() {
-    const current = getScope();
-    if (current !== scope) { entries.length = 0; scope = current; }
+    const current=getScope();
+    if (current!==scope) { scope=current; entries.length=0; }
   }
   return {
-    get length() { checkScope(); return entries.length; },
-    clear() { entries.length = 0; scope = getScope(); },
-    discardObject(id, state) {
+    get length(){checkScope();return entries.length;},
+    clear(){scope=getScope();entries.length=0;},
+    discardObject(id){
       checkScope();
-      for (const entry of entries) entry.decor = entry.decor.filter(item => item.id !== id);
-      const current = JSON.stringify({decor: state.decor, layout: state.layout});
-      while (entries.length && JSON.stringify(entries.at(-1)) === current) entries.pop();
+      for(let i=entries.length-1;i>=0;i--) if(entries[i].id===id) entries.splice(i,1);
     },
-    push(state) {
+    record(before, after, id){
       checkScope();
-      entries.push(cloneState({ decor: state.decor, layout: state.layout }));
-      if (entries.length > limit) entries.shift();
+      const index=before.decor.findIndex(item=>item.id===id);
+      const prior=before.decor[index]??null;
+      const expected=after.decor.find(item=>item.id===id)??null;
+      if (same(prior,expected)) return;
+      entries.push(cloneState({id,index,prior,expected}));
+      if(entries.length>limit)entries.shift();
     },
-    restore(state, now = Date.now()) {
+    restore(state, now=Date.now()){
       checkScope();
-      const previous = entries.pop();
-      if (!previous) return null;
-      return validate({ ...state, ...previous, savedAt: now }, now);
+      const entry=entries.pop();
+      if(!entry)return null;
+      const {id,index,prior,expected}=entry;
+      const decor=state.decor.slice();
+      const pos=decor.findIndex(item=>item.id===id);
+      if(!same(decor[pos]??null,expected)) throw Error('这件造景已有新变化，已保留最新布置。');
+      if(!prior)decor.splice(pos,1);
+      else if(pos<0)decor.splice(index,0,prior);
+      else decor[pos]=prior;
+      const restored=validate({...state,decor,savedAt:now},now);
+      if(restored.decor.length!==decor.length)throw Error('已没有足够的造景位置。');
+      return restored;
     }
   };
 }

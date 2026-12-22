@@ -45,7 +45,7 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
       clearcoat: 1, clearcoatRoughness: 0.05,
       // Keep the contents crisp: no extra offscreen transmission pass and no
       // second tone mapping of the fish through the front pane.
-      envMap: reflection, envMapIntensity: 0.8,
+      envMap: reflection, envMapIntensity: 0.72,
       depthWrite: false, fog: false
     })
     : new THREE.MeshBasicMaterial({
@@ -55,15 +55,15 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
   // Cut faces catch more light than broad faces. Real box geometry provides
   // visible thickness at the rim and corners, even in the inexpensive mode.
   const cut = new THREE.MeshStandardMaterial({
-    color: '#81b3a2', roughness: 0.2, metalness: 0.08,
-    transparent: true, opacity: 0.48, depthWrite: false,
-    envMap: reflection, envMapIntensity: 0.7
+    color: '#91baa9', roughness: 0.22, metalness: 0.04,
+    transparent: true, opacity: 0.39, depthWrite: false,
+    envMap: reflection, envMapIntensity: 0.58
   });
   const seam = new THREE.MeshBasicMaterial({
-    color: '#6f9e8d', transparent: true, opacity: 0.3, depthWrite: false
+    color: '#789d8e', transparent: true, opacity: 0.24, depthWrite: false
   });
   const glint = new THREE.MeshBasicMaterial({
-    color: '#f5fff9', transparent: true, opacity: 0.63, depthWrite: false
+    color: '#f5fff9', transparent: true, opacity: 0.5, depthWrite: false
   });
   const panels = [];
   function box(name, size, position, material, order = 6) {
@@ -118,13 +118,13 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
     [0, -soil - t - 0.0175, 0], new THREE.MeshStandardMaterial({ color: '#d6d8cc', roughness: 0.8 }), 0);
 
   function setNight(night) {
-    cut.color.set('#81b3a2').lerp(new THREE.Color('#376473'), night);
-    seam.color.set('#6f9e8d').lerp(new THREE.Color('#31515e'), night);
+    cut.color.set('#91baa9').lerp(new THREE.Color('#376473'), night);
+    seam.color.set('#789d8e').lerp(new THREE.Color('#31515e'), night);
     glint.color.set('#f5fff9').lerp(new THREE.Color('#9dc8df'), night);
-    glint.opacity = 0.63 - night * 0.25;
-    if (reflection) pane.envMapIntensity = 0.8 - night * 0.55;
+    glint.opacity = 0.5 - night * 0.2;
+    if (reflection) pane.envMapIntensity = 0.72 - night * 0.47;
     else pane.color.set('#b9e0d4').lerp(new THREE.Color('#4a798a'), night);
-    cut.envMapIntensity = 0.7 - night * 0.45;
+    cut.envMapIntensity = 0.58 - night * 0.38;
   }
   return { group, panels, setNight };
 }

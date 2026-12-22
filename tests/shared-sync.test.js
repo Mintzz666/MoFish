@@ -653,3 +653,100 @@ test('restarting a pending operation rechecks a downgraded role before any repla
   assert.equal(api.calls.apply.length, 0);
   assert.equal(restarted.state.fish[0].name, '旧编辑权限');
 });
+
+test('request lost before reaching server retries automatically even at an unchanged revision', async () => {
+  const roomId = 'lost-before-commit';
+  const api = createFakeApi();
+  api.addRoom(roomId);
+  const client = createClient({api,userId:'owner',roomId});
+  await client.start();
+  client.state.fish[0].name='网络恢复';
+  api.setApplyHook(()=>({ok:false,code:'network_error'}));
+  client.engine.markDirty();
+  assert.equal((await client.engine.syncNow()).ok,false);
+  assert.equal(api.commits.length,0);
+  api.setApplyHook(null);
+  await client.timers.runNext();
+  assert.equal(api.commits.length,1);
+  assert.equal(api.rooms.get(roomId).state.fish[0].name,'网络恢复');
+  assert.equal(client.engine.isDirty,false);
+  assert.equal(api.calls.apply[0].operationId,api.calls.apply[1].operationId);
+});
+
+test('a feed that could not be recorded locally is not accepted or sent later', async () => {
+  const api=createFakeApi();api.addRoom('quota');
+  const client=createClient({api,userId:'owner',roomId:'quota'});
+  await client.start();
+  const original=client.storage.setItem;
+  client.storage.setItem=()=>{ throw new Error('storage full'); };
+  assert.deepEqual(client.engine.queueFeed(client.state.fish[0].id),{ok:false,skipped:'storage'});
+  assert.equal(client.engine.snapshot.cacheFailed,true);
+  assert.equal(client.engine.pendingFeeds,0);
+  client.storage.setItem=original;
+  await client.engine.syncNow();
+  assert.equal(api.calls.feed.length,0);
+  assert.equal(client.engine.snapshot.cacheFailed,false);
+});
+
+test('reopening cannot edit as a cached owner while awaiting an online role check', async () => {
+  const api=createFakeApi(), storage=createMemoryStorage();
+  const opts={api,userId:'waiting',roomId:'recheck',storage};
+  api.addRoom(opts.roomId);
+  const first=createClient(opts);
+  await first.start();
+  await first.engine.stop();
+  const gate=deferred();
+  const read=api.get.bind(api);
+  api.get=async id=>{await gate.promise;return read(id);};
+  const next=createClient(opts);
+  const open=next.start();
+  await flushMicrotasks();
+  assert.equal(next.engine.isCloud,true);
+  assert.equal(next.engine.canEdit,false);
+  assert.equal(next.engine.queueFeed(next.state.fish[0].id).ok,false);
+  api.rooms.get(opts.roomId).role='viewer';
+  gate.resolve();
+  await open;
+  assert.equal(next.engine.canEdit,false);
+  assert.equal(next.engine.role,'viewer');
+});
+
+test('broken shared queue is backed up with its shadow before replacing it',async()=>{
+  const api=createFakeApi(),storage=createMemoryStorage();
+  const opts={api,userId:'owner',roomId:'bad-queue',storage};
+  api.addRoom(opts.roomId);
+  const first=createClient(opts);
+  await first.start();
+  await first.engine.stop();
+  const meta=first.store.readMeta(opts.userId,opts.roomId);
+  meta.shadow.fish[0].name='未送出的改名';
+  meta.queue={truncated:true};
+  first.store.writeMeta(opts.userId,opts.roomId,meta);
+  const next=createClient(opts);
+  assert.equal((await next.start()).ok,true);
+  const [saved]=next.store.listBackups(opts.userId,opts.roomId);
+  assert.equal(saved.state.fish[0].name,'未送出的改名');
+  assert.deepEqual(JSON.parse(storage.getItem(saved.key)).recovery.queue,meta.queue);
+  assert.equal(api.calls.apply.length,0);
+});
+
+test('cannot silently switch away from an unsaved shared edit after both storage writes fail',async()=>{
+  const api=createFakeApi();api.addRoom('locked');
+  const client=createClient({api,userId:'owner',roomId:'locked'});
+  await client.start();
+  client.state.fish[0].name='保留现场';
+  const set=client.storage.setItem;
+  client.storage.setItem=()=>{throw Error('full');};
+  assert.equal(client.engine.markDirty(),false);
+  assert.equal((await client.engine.stop()).ok,false);
+  assert.equal(client.engine.isDirty,true);
+  assert.equal(client.state.fish[0].name,'保留现场');
+  api.setProbeHook(()=>({ok:false,code:'forbidden'}));
+  await client.engine.syncNow();
+  assert.equal(client.engine.canEdit,false);
+  assert.equal(client.revoked,0);
+  assert.ok(client.statuses.some(s=>s.message?.includes('未能备份')));
+  client.storage.setItem=set;
+  await client.engine.stop();
+  assert.equal(client.store.readMeta('owner','locked').shadow.fish[0].name,'保留现场');
+});

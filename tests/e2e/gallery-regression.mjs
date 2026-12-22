@@ -30,6 +30,14 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   check('点鱼才出现右侧资料，且不遮水景',detail.open&&detail.close&&detail.left>=detail.right-1&&detail.edge<=1440,JSON.stringify(detail));
   await closeMenu();await page.shot('gallery-desktop-fish-detail.png');
   const origName=await page.evaluate(`window.__mofish.state.fish[0].name`);
+  await page.click('#follow-fish');
+  check('跟随选中的鱼并能退出跟随',await page.evaluate("window.__mofish.observing && window.__mofish.framing==='fish'"));
+  await page.shot('gallery-follow.png');
+  await page.click('#lens');
+  check('退出跟随后保留水下近景',await page.evaluate("window.__mofish.framing==='close'"));
+  await page.click('#lens');
+  check('近景可切回整缸',await page.evaluate("window.__mofish.framing==='tank'"));
+  await page.click('#focus-view');
   await page.click('#detail-rename');
   check('改名弹窗打开后自动聚焦输入框',await page.evaluate(`document.getElementById('fish-dialog').open&&document.activeElement?.id==='fish-name'`));
   await key('Enter');
@@ -46,7 +54,7 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   check('布景中可直接切换同类造景款式且即时生效',Boolean(rockSwitch&&rockSwitch.count===5&&rockSwitch.actual===rockSwitch.target&&rockSwitch.pressed===rockSwitch.target),JSON.stringify(rockSwitch));
   await page.click('#float-confirm');
   const undoReady=await page.evaluate(`!document.getElementById('decor-undo').disabled`);
-  await page.click('#decor-undo');await page.click('#decor-undo');
+  await page.click('#decor-undo');
   const undoReset=await page.evaluate(`document.getElementById('decor-undo').disabled`);
   check('布景撤销按钮随历史状态正确禁用与恢复',undoEmpty&&undoReady&&undoReset,JSON.stringify({undoEmpty,undoReady,undoReset}));
   await page.click('#mode-view');
@@ -58,7 +66,16 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   await page.click('#field-guide');check('观察册九种鱼型只读、没有添鱼或解锁操作',await page.evaluate(`document.getElementById('guide-dialog').open&&document.querySelectorAll('.guide-card').length===9&&document.querySelectorAll('#guide-grid button, #guide-grid input').length===0`));await page.shot('gallery-field-guide.png');await page.click('#guide-close');
   await page.click('#add-fish');
   check('选鱼弹窗与观察册的九种成年鱼轮廓一致',await page.evaluate(`(()=>{const g=[...document.querySelectorAll('#guide-grid .guide-art svg')].map(s=>s.outerHTML),s=[...document.querySelectorAll('#species-options .species-card svg')].map(e=>e.outerHTML);return g.length===9&&s.length===9&&g.every((v,i)=>v===s[i]);})()`));
-  await page.evaluate(`document.getElementById('species-dialog').close()`);
+  const priorIds=await page.evaluate("window.__mofish.state.fish.map(f=>f.id).join(',')");
+  await page.click('.species-card');
+  check('选择鱼种先看预览，不立刻入缸',await page.evaluate("!document.getElementById('adoption').hidden && window.__mofish.state.fish.map(f=>f.id).join(',')")===priorIds);
+  await page.shot('gallery-new-fish.png');
+  await page.click('#choose-again');
+  await page.click('#species-random');
+  await page.click('#adopt');
+  check('确认后添鱼',await page.evaluate("window.__mofish.state.fish.map(f=>f.id).join(',')")!==priorIds);
+  await page.click('#undo-fish');
+  check('撤销只影响刚添加的那条鱼',await page.evaluate("window.__mofish.state.fish.map(f=>f.id).join(',')")===priorIds);
   const texBeforeBackdrop=await page.evaluate(`window.__mofish.resourceInfo?.textures`);
   await page.click('#more-button');await page.click('#backdrop-button');
   const backdropOpen=await page.evaluate(`(()=>{const d=document.getElementById('backdrop-dialog'),cards=[...document.querySelectorAll('#backdrop-presets .backdrop-card')];return {open:d.open,count:cards.length,tall:cards.every(c=>c.getBoundingClientRect().height>=44)};})()`);
@@ -103,7 +120,24 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   if(fullscreen){await photo('全屏后留影');check('全屏留影自动回到可操作预览，不把用户困在顶层',await page.evaluate(`!document.fullscreenElement`));}
   await useNight(true);await closeMenu();await waitFor(page,`Math.abs(window.__mofish.lightingMix-1)<.012`,{timeoutMs:20000});await page.shot('gallery-desktop-night.png');await photo('桌面3D月光');
   const resourcesBefore=await page.evaluate(`window.__mofish.resourceInfo`);
-  for(let i=0;i<8;i++) {await page.click('#take-photo');await waitFor(page,`document.getElementById('photo-download').getAttribute('aria-disabled')==='false'`);await page.click('#photo-retake');await waitFor(page,`document.getElementById('photo-download').getAttribute('aria-disabled')==='false'`);await page.click('#photo-close');}
+  const readyPhoto = "document.getElementById('photo-preview').naturalWidth>0 && document.getElementById('photo-download').getAttribute('aria-disabled')==='false'";
+  const photoRatios = [];
+  for(let i=0;i<30;i++) {
+    await page.click('#take-photo');
+    if(!await waitFor(page,readyPhoto)) throw Error('第'+(i+1)+'轮拍照失败');
+    if (i<3) {
+      const aspect=['portrait','square','landscape'][i];
+      await page.evaluate(`(()=>{const s=document.getElementById('photo-aspect'),c=document.getElementById('photo-caption');if(c.checked)c.click();s.value='${aspect}';s.dispatchEvent(new Event('change'));})()`);
+      if(!await waitFor(page,readyPhoto))throw Error('无法切换照片画幅');
+      photoRatios.push(await page.evaluate("(()=>{const i=document.getElementById('photo-preview');return i.naturalWidth/i.naturalHeight;})()"));
+      if(!i)await page.shot('gallery-print-portrait.png');
+    }
+    await page.click('#photo-retake');
+    if(!await waitFor(page,readyPhoto))throw Error('第'+(i+1)+'轮重拍失败');
+    await page.click('#photo-close');
+  }
+  check('无字照片三种取景比例正确',photoRatios.every((v,i)=>Math.abs(v-[.75,1,4/3][i])<.01),JSON.stringify(photoRatios));
+  await page.evaluate("(()=>{const s=document.getElementById('photo-aspect'),c=document.getElementById('photo-caption');s.value='original';c.checked=true;})()");
   const resourceSample=await page.evaluate(`({resources:window.__mofish.resourceInfo,live:window.__galleryURLLive.size})`);
   check('连续拍摄/重拍不增WebGL资源且无遗留图片URL',resourceSample.live===0&&resourceSample.resources.geometries===resourcesBefore.geometries&&resourceSample.resources.textures===resourcesBefore.textures,JSON.stringify({before:resourcesBefore,after:resourceSample}));
   await page.evaluate(`document.getElementById('focus-view').addEventListener('click',()=>{window.__galleryScrollBefore=scrollY;},{capture:true,once:true});`);await page.click('#focus-view');
@@ -121,6 +155,23 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   await useNight(true);await closeMenu();await waitFor(page,`Math.abs(window.__mofish.lightingMix-1)<.012`,{timeoutMs:20000});await photo('390px 2D月光');
   await useRenderer('3d');await closeMenu();await waitFor(page,`window.__mofish.resourceInfo?.geometries>0`);await photo('390px 3D月光');await page.shot('gallery-390-night-3d.png');
   await useNight(false);await closeMenu();await waitFor(page,`Math.abs(window.__mofish.lightingMix)<.012`,{timeoutMs:20000});await page.shot('gallery-390-day-3d.png');
+  await page.click('#focus-view');
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  await page.shot('gallery-390-close.png');
+  await page.click('#focus-view');
+  for(const mode of ['3d','2d']) {
+    await useRenderer(mode);await closeMenu();
+    await page.click('#aim-feed');
+    await key('Escape');
+    check(mode+' 取消定点不投食',await page.evaluate("document.getElementById('aim-feed').getAttribute('aria-pressed')==='false' && window.__mofish.motionInfo.foodCount===0"));
+    await page.click('#aim-feed');
+    const box=await page.box('#tank');
+    for(const type of ['mousePressed','mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent',{type,x:box.l+box.w*.31,y:box.y,button:'left',clickCount:1});
+    }
+    check(mode+' 点击指定位置仅撒一份鱼食并退出定点',await page.evaluate("document.getElementById('aim-feed').getAttribute('aria-pressed')==='false' && window.__mofish.motionInfo.foodCount===6"));
+  }
+  await useRenderer('3d');await closeMenu();
   // The canvas, not a tall inspector wrapper, controls offscreen rendering.
   await page.evaluate(`const spacer=document.createElement('div');spacer.id='gallery-scroll-fixture';spacer.style.height='300vh';document.body.append(spacer);window.scrollTo(0,document.documentElement.scrollHeight)`);
   await waitFor(page,`window.__mofish.performanceInfo.active===false`,{timeoutMs:5000});

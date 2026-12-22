@@ -7,6 +7,7 @@
 const LOOP_SECONDS = 10;
 const XFADE_SECONDS = 1.2;
 const TARGET_GAIN = 0.28;
+const DEFAULT_VOLUME = 0.55;
 const FADE_IN_S = 0.45;
 const FADE_OUT_S = 0.32;
 
@@ -35,7 +36,7 @@ export function buildSeamlessWaterBuffer(ctx, random = Math.random) {
       const t = i / xfade;
       const fadeIn = Math.sin(t * Math.PI * 0.5);
       const fadeOut = Math.cos(t * Math.PI * 0.5);
-      out[i] = raw[i] * fadeIn + raw[length + i] * fadeOut;
+      out[i] = Math.max(-1, Math.min(1, raw[i] * fadeIn + raw[length + i] * fadeOut));
     }
   }
   return buffer;
@@ -52,6 +53,10 @@ export function createAmbientAudio({
   let nodes = [];
   let running = false;
   let mutedByVisibility = false;
+  let desiredRunning = false;
+  let stopMode = 'fade';
+  let transition = 0;
+  let volume = DEFAULT_VOLUME;
   let suspendTimer = null;
   let bubbleTimer = null;
 
@@ -161,39 +166,83 @@ export function createAmbientAudio({
     if (!ctx || !master) return;
     const now = ctx.currentTime;
     try {
-      master.gain.cancelScheduledValues?.(now);
-      master.gain.setValueAtTime(Math.max(0.0001, master.gain.value || 0.0001), now);
+      if (typeof master.gain.cancelAndHoldAtTime === 'function') master.gain.cancelAndHoldAtTime(now);
+      else {
+        const current = Number.isFinite(master.gain.value) ? master.gain.value : 0.0001;
+        master.gain.cancelScheduledValues?.(now);
+        master.gain.setValueAtTime(Math.max(0.0001, current), now);
+      }
       master.gain.linearRampToValueAtTime(target, now + durationS);
     } catch {
       master.gain.value = target;
     }
   }
 
+  function targetGain() {
+    return volume <= 0 ? 0.0001 : TARGET_GAIN * (volume / DEFAULT_VOLUME);
+  }
+
+  function scheduleSuspend(context, revision, delayMs = Math.round(FADE_OUT_S * 1000) + 30) {
+    if (suspendTimer !== null) clearTimeoutFn(suspendTimer);
+    suspendTimer = setTimeoutFn(() => {
+      suspendTimer = null;
+      if (ctx === context && transition === revision && !desiredRunning) context?.suspend?.().catch?.(() => {});
+    }, delayMs);
+  }
+
+  function settleStaleResume(context) {
+    if (ctx !== context || desiredRunning) return;
+    if (stopMode === 'fade') {
+      rampGain(0.0001, FADE_OUT_S);
+      scheduleSuspend(context, transition);
+      return;
+    }
+    try { context?.suspend?.().catch?.(() => {}); } catch { /* 关闭期间忽略 */ }
+  }
+
   async function setEnabled(on) {
     const next = Boolean(on);
+    const revision = ++transition;
     clearTimers();
     if (!next) {
+      desiredRunning = false;
+      stopMode = 'fade';
       running = false;
       mutedByVisibility = false;
       if (!ctx) return false;
       rampGain(0.0001, FADE_OUT_S);
-      suspendTimer = setTimeoutFn(() => {
-        suspendTimer = null;
-        if (!running) ctx?.suspend?.().catch?.(() => {});
-      }, Math.round(FADE_OUT_S * 1000) + 30);
+      scheduleSuspend(ctx, revision);
       return false;
     }
+    desiredRunning = true;
+    stopMode = 'fade';
     ensureGraph();
-    await ctx.resume();
+    const activeContext = ctx;
+    try {
+      await activeContext.resume();
+    } catch (error) {
+      if (revision === transition && activeContext === ctx) {
+        desiredRunning = false;
+        running = false;
+      }
+      throw error;
+    }
+    if (revision !== transition || activeContext !== ctx || !desiredRunning) {
+      settleStaleResume(activeContext);
+      return Boolean(running && ctx === activeContext && activeContext.state === 'running');
+    }
     running = true;
     mutedByVisibility = false;
-    rampGain(TARGET_GAIN, FADE_IN_S);
+    rampGain(targetGain(), FADE_IN_S);
     scheduleBubble();
     return true;
   }
 
   function suspendForBackground() {
-    if (!running || !ctx) return;
+    if ((!running && !desiredRunning) || !ctx) return;
+    transition += 1;
+    desiredRunning = false;
+    stopMode = 'immediate';
     mutedByVisibility = true;
     running = false;
     clearTimers();
@@ -203,15 +252,34 @@ export function createAmbientAudio({
 
   async function resumeFromBackground() {
     if (!mutedByVisibility || !ctx) return false;
+    const revision = ++transition;
+    desiredRunning = true;
+    stopMode = 'fade';
     mutedByVisibility = false;
-    await ctx.resume();
+    const activeContext = ctx;
+    try {
+      await activeContext.resume();
+    } catch (error) {
+      if (revision === transition && activeContext === ctx) {
+        desiredRunning = false;
+        running = false;
+      }
+      throw error;
+    }
+    if (revision !== transition || activeContext !== ctx || !desiredRunning) {
+      settleStaleResume(activeContext);
+      return Boolean(running && ctx === activeContext && activeContext.state === 'running');
+    }
     running = true;
-    rampGain(TARGET_GAIN, FADE_IN_S);
+    rampGain(targetGain(), FADE_IN_S);
     scheduleBubble();
     return true;
   }
 
   async function suspendNow() {
+    transition += 1;
+    desiredRunning = false;
+    stopMode = 'immediate';
     clearTimers();
     running = false;
     mutedByVisibility = false;
@@ -221,6 +289,9 @@ export function createAmbientAudio({
   }
 
   function dispose() {
+    transition += 1;
+    desiredRunning = false;
+    stopMode = 'immediate';
     clearTimers();
     running = false;
     mutedByVisibility = false;
@@ -236,10 +307,16 @@ export function createAmbientAudio({
 
   return {
     setEnabled,
+    setVolume(value) {
+      if (Number.isFinite(value)) volume = Math.min(1, Math.max(0, value));
+      if (running && !mutedByVisibility && ctx?.state === 'running') rampGain(targetGain(), 0.18);
+      return volume;
+    },
     suspendForBackground,
     resumeFromBackground,
     suspendNow,
     dispose,
+    get volume() { return volume; },
     get isRunning() { return running && Boolean(ctx && ctx.state === 'running'); }
   };
 }

@@ -169,7 +169,7 @@ function addBroadLeaf(builder, {
         p.x - normal.x * lift * 0.3,
         p.y - normal.y * lift * 0.3,
         p.z - normal.z * lift * 0.3,
-        c.clone().lerp(veinColor, 0.22)
+        c.clone().lerp(veinColor, 0.26)
       ));
       row.push(builder.push(
         p.x + side.x * halfW + normal.x * lift,
@@ -270,7 +270,8 @@ function addDisplacedRockBlob(builder, {
       if (py < -ry * (1 - flattenBottom)) {
         py = -ry * (1 - flattenBottom) + (py + ry * (1 - flattenBottom)) * 0.22;
       }
-      tmpColor.copy(colorFn(ux, uy, uz, disp));
+      const mineralGrain = smoothField(ux * 3.6 + disp, uy * 3.6 - disp, uz * 3.6, disp * 9.1);
+      tmpColor.copy(colorFn(ux, uy, uz, disp)).multiplyScalar(0.985 + mineralGrain * 0.03);
       idx = builder.push(center.x + px, center.y + py, center.z + pz, tmpColor);
       map.set(key, idx);
     }
@@ -740,7 +741,9 @@ export function buildWoodGeometry(appearance, quality = 'high') {
   const radial = high ? 8 : 5;
   const barkColor = (t, ang) => {
     const sun = clamp(Math.sin(ang) * 0.5 + 0.5, 0, 1);
-    return darkCol.clone().lerp(baseCol, 0.35 + t * 0.5).lerp(hiCol, sun * 0.24);
+    const grain = Math.sin(t * 24 + Math.sin(ang * 2.3 + appearance.seed * 0.013) * 1.1) * 0.5 + 0.5;
+    return darkCol.clone().lerp(baseCol, 0.35 + t * 0.5)
+      .lerp(hiCol, sun * 0.24).multiplyScalar(0.96 + grain * 0.08);
   };
 
   if (typeId === 'stump') {
@@ -894,7 +897,7 @@ export function makeDecorMaterial(appearance, { sway = false, quality = 'high' }
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: isSmoothRock ? 0.52 : isRock ? 0.90 : isPlant ? 0.56 : 0.80,
+    roughness: isSmoothRock ? 0.6 : isRock ? 0.9 : isPlant ? 0.72 : 0.86,
     metalness: 0.0,
     flatShading: isRock && !isSmoothRock,
     side: isPlant ? THREE.DoubleSide : THREE.FrontSide

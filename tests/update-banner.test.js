@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const app = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
-const showUpdate = app.slice(app.indexOf('function showUpdate() {'), app.indexOf("if ('serviceWorker' in navigator) {", app.indexOf('function showUpdate() {')));
+const showUpdate = app.slice(app.indexOf('function showUpdate() {'), app.indexOf("if ('serviceWorker' in navigator", app.indexOf('function showUpdate() {')));
 const controllerChange = app.match(/navigator\.serviceWorker\.addEventListener\('controllerchange', \(\) => \{([\s\S]*?)\n  \}\);/)[1];
 function fixture({ controller = null, waiting = null, requested = false } = {}) {
   const nodes = { 'update-banner': { hidden: true }, 'update-copy': { textContent: '' } };

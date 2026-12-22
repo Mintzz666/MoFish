@@ -18,7 +18,7 @@ function saveHarness() {
   const state = initial(now);
   const store = createLocalStore(createMemoryStorage());
   const context = vm.createContext({
-    state, store, canonicalState, catchUp, persistedCanonical: canonicalState(state), guestStateActive: true,
+    state, store, committedState:()=>context.state, canonicalState, catchUp, persistedCanonical: canonicalState(state), guestStateActive: true,
     guestGrowthClock: createGuestGrowthClock(state),
     Date: { now: () => now },
     engine: { isCloud: false, markDirty() { throw Error('guest must not upload'); } },
@@ -109,11 +109,11 @@ function importHarness({ sessionAtBoot = false } = {}) {
   let confirmations = 0;
   const notices = [];
   const context = vm.createContext({
-    $: () => input, engine: { isShared: false, isCloud: false, generation: 1 },
+    store: createLocalStore(createMemoryStorage()), $: () => input, engine: { isShared: false, isCloud: false, generation: 1 },
     hasSession: sessionAtBoot, validate, catchUp, Date: { now: () => NOW + HOUR },
     guestGrowthClock: { reset() {} },
     toast: text => notices.push(text), confirm: () => { confirmations++; return true; },
-    undoStack: { clear() {} }, audioCtx: null, photoUI: { clear() {} },
+    undoStack: { clear() {} }, audioCtx: null, photoUI: { clear() {} }, clearNewFish() {}, activeFishId:null,
     applyState: state => { applied = state; }, save: () => true,
     selectedDecorId: null, pendingDecorId: null
   });

@@ -50,12 +50,73 @@ export function createLocalStore(storage) {
   const set = (k, v) => { try { storage.setItem(k, v); return true; } catch { return false; } };
   const del = (k) => { try { storage.removeItem(k); return true; } catch { return false; } };
 
+  // Only explicit opens move the compare-before-write anchor. Background
+  // reads during login must never bless an unseen revision from another tab.
+  let guestRaw, guestIssue = '', opened = false, unreadable = false;
+  const rescue = 'mofish.guest.recovery.';
+  function openGuest() {
+    opened = true;
+    guestRaw = undefined;
+    unreadable = false;
+    try { guestRaw = storage.getItem(keys.guest()); }
+    catch { guestIssue = 'unavailable'; return null; }
+    const value = validateOrNull(safeParse(guestRaw));
+    unreadable = guestRaw !== null && !value;
+    guestIssue = unreadable ? 'unreadable' : '';
+    return value;
+  }
+  function writeGuest(state, { replace = false } = {}) {
+    if (!opened) openGuest();
+    let current;
+    try { current = storage.getItem(keys.guest()); }
+    catch { guestIssue = 'unavailable'; return false; }
+    // If the initial read was denied, a newly visible save belongs to a
+    // different session. A transient failure must never bless it for overwrite.
+    if (guestRaw === undefined && current === null) guestRaw = null;
+    if (current !== guestRaw) { guestIssue = 'changed'; return false; }
+    if (unreadable && !replace) { guestIssue='unreadable'; return false; }
+    if (replace && current !== null && !guestBackups().some(row=>row.raw===current)) {
+      // Keep an exact raw copy, including bytes the current reader cannot parse.
+      const key = rescue + Date.now() + '.' + Math.random().toString(36).slice(2);
+      if (!set(key, current) || get(key) !== current) return false;
+    }
+    const snapshot = JSON.stringify({ ...state, savedAt: Date.now() });
+    if (!set(keys.guest(), snapshot)) { guestIssue = unreadable ? 'unreadable' : 'unavailable'; return false; }
+    unreadable = false;
+    guestRaw = snapshot;
+    guestIssue = '';
+    return true;
+  }
+  function guestBackups() {
+    const rows = [];
+    try {
+      for (let i=0; i<storage.length; i++) {
+        const key = storage.key(i);
+        if (!key?.startsWith(rescue)) continue;
+        const raw = get(key);
+        if (raw !== null) rows.push({key, raw, stamp: Number(key.slice(rescue.length).split('.')[0]), state:validateOrNull(safeParse(raw))});
+      }
+    } catch { /* unavailable storage */ }
+    return rows.sort((a,b)=>b.stamp-a.stamp);
+  }
   return {
-    storage,
+    storage, openGuest, writeGuest, guestBackups,
+    removeGuestBackup(key, original) {
+      return typeof key==='string' && key.startsWith(rescue) &&
+        typeof original==='string' && get(key)===original && del(key);
+    },
+    get guestIssue() { return guestIssue; },
+    get guestOriginal() { return guestRaw; },
+    checkGuest() {
+      try {
+        if (guestRaw !== undefined && storage.getItem(keys.guest()) !== guestRaw) guestIssue='changed';
+      } catch { guestIssue=unreadable?'unreadable':'unavailable'; }
+      return guestIssue;
+    },
 
     // ---- 游客（未登录）----
     readGuest: () => readState(get, keys.guest()),
-    writeGuest(state) { state.savedAt = Date.now(); return set(keys.guest(), JSON.stringify(state)); },
+
     hasGuest: () => get(keys.guest()) !== null,
 
     // ---- 会话（只存 Supabase 返回的会话，不存密码）----
@@ -136,6 +197,7 @@ export function createLocalStore(storage) {
     writeBackup(userId, aquariumId, state, stamp = Date.now()) {
       const key = keys.backup(userId, aquariumId, stamp);
       const ok = set(key, JSON.stringify(cloneState(state)));
+      if (!ok) return null;
       const mine = this.listBackups(userId, aquariumId);
       for (const entry of mine.slice(0, Math.max(0, mine.length - MAX_BACKUPS_PER_AQUARIUM))) {
         del(entry.key);

@@ -1,4 +1,4 @@
-// Browser-level V0.2 service-worker upgrade acceptance.
+// Browser-level V0.3 service-worker upgrade acceptance.
 //
 // This test only reads an existing build directory. It copies the build into
 // a unique task directory under .local/ (or MOFISH_TEST_EVIDENCE_DIR) and
@@ -282,7 +282,7 @@ async function activatePage(browser, page) {
 
 async function launchChrome(chromePath, profileDir) {
   const args = [
-    '--headless=new', '--window-size=1440,1000', '--no-first-run', '--no-default-browser-check', '--mute-audio',
+    '--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--window-size=1440,1000', '--no-first-run', '--no-default-browser-check', '--mute-audio',
     '--disable-background-networking', '--disable-sync', '--disable-extensions', '--hide-scrollbars',
     '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader',
     '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
@@ -415,8 +415,8 @@ async function runLazyRetryOnly(sourceDir, chromeArg) {
     rmSync(lazyRetryDir, { recursive: true, force: true });
     cpSync(sourceDir, lazyRetryDir, { recursive: true, force: true });
     const inputManifest = JSON.parse(readFileSync(path.join(lazyRetryDir, 'asset-manifest.json'), 'utf8'));
-    if (!String(inputManifest.version || '').startsWith('0.2.')) {
-      throw new Error(`输入构建不是 V0.2：${inputManifest.version || '缺少版本号'}`);
+    if (!String(inputManifest.version || '').startsWith('0.3.')) {
+      throw new Error(`输入构建不是 V0.3：${inputManifest.version || '缺少版本号'}`);
     }
     const inputWorker = readFileSync(path.join(lazyRetryDir, 'sw.js'), 'utf8');
     const anonKey = makeAccessToken('anon', { role: 'anon' });
@@ -426,7 +426,7 @@ async function runLazyRetryOnly(sourceDir, chromeArg) {
     );
     const workerBuild = readBuildFromWorker(workerText).manifest;
     const view3dAsset = workerBuild.lazy.find(file => /view3d/i.test(file));
-    if (!view3dAsset) throw new Error('V0.2 清单中找不到 lazy 3D 模块。');
+    if (!view3dAsset) throw new Error('V0.3 清单中找不到 lazy 3D 模块。');
 
     preview = await startPreviewServer({ dir: lazyRetryDir, port: 0, allowConnect: [fakeServer.url] });
     const assetBytesResponse = await fetch(new URL(view3dAsset, `${preview.url}/`));
@@ -682,34 +682,34 @@ globalThis.__MOFISH_CONFIG__ = ${JSON.stringify({ supabaseUrl: fakeServer.url, s
       return Boolean(registration?.waiting);
     })()`, { timeoutMs: 60000 });
     const waitingCache = await cacheSnapshot(page);
-    check('legacy v3 活跃时已完整安装 V0.2 waiting shell',
+    check('legacy v3 活跃时已完整安装 V0.3 waiting shell',
       waitingCache.names.includes(`mofish-static-${manifest.buildId}`)
         && expectedWorkerBuild.shell.every(file => waitingCache.entries.some(entry =>
           entry.cache === `mofish-static-${manifest.buildId}` && entry.url === new URL(file, preview.url + '/').href)),
       waitingCache.names.join(', '));
 
     await page.reload();
-    await waitFor(page, 'window.__mofish?.appVersion === "0.2.0"', { timeoutMs: 60000 });
+    await waitFor(page, 'window.__mofish?.appVersion === "0.3.0"', { timeoutMs: 60000 });
     await waitFor(page, 'document.getElementById("update-banner")?.hidden === false', { timeoutMs: 60000 });
     const preActivation = await page.evaluate(`({waiting:Boolean(navigator.serviceWorker.controller),
       bannerHidden:document.getElementById('update-banner')?.hidden,
       offlineStatus:document.getElementById('offline-status')?.textContent})`);
-    check('从 v3 在线过渡到 V0.2 后显示待更新提示', preActivation.bannerHidden === false, JSON.stringify(preActivation));
-    check('旧 v3 worker 未确认 V0.2 离线就绪前保持核对提示',
+    check('从 v3 在线过渡到 V0.3 后显示待更新提示', preActivation.bannerHidden === false, JSON.stringify(preActivation));
+    check('旧 v3 worker 未确认 V0.3 离线就绪前保持核对提示',
       /正在核对|另一构建/.test(preActivation.offlineStatus || ''), preActivation.offlineStatus || '');
 
     await page.click('#update-button');
-    await waitFor(page, 'window.__mofish?.appVersion === "0.2.0" && navigator.serviceWorker.controller', { timeoutMs: 60000 });
+    await waitFor(page, 'window.__mofish?.appVersion === "0.3.0" && navigator.serviceWorker.controller', { timeoutMs: 60000 });
     await waitFor(page, `document.getElementById('offline-status')?.textContent.includes('当前版本的离线 2D 资源已就绪')`, { timeoutMs: 45000 });
-    check('接受 V0.2 更新后当前 worker 确认 shell 就绪',
+    check('接受 V0.3 更新后当前 worker 确认 shell 就绪',
       await currentWorkerBuildId(page) === manifest.buildId, manifest.buildId);
 
     await page.setOffline(true);
     await waitFor(page, 'navigator.onLine === false');
     await page.reload();
-    await waitFor(page, 'window.__mofish?.appVersion === "0.2.0" && window.__mofish?.renderer === "2d"', { timeoutMs: 60000 });
+    await waitFor(page, 'window.__mofish?.appVersion === "0.3.0" && window.__mofish?.renderer === "2d"', { timeoutMs: 60000 });
     await waitFor(page, `document.getElementById('offline-status')?.textContent.includes('当前版本的离线 2D 资源已就绪')`, { timeoutMs: 45000 });
-    check('legacy v3 -> V0.2 更新后的页面可离线重载', true);
+    check('legacy v3 -> V0.3 更新后的页面可离线重载', true);
 
     summary.status = 'passed';
     summary.checks = checks.slice(startCheckIndex);
@@ -770,8 +770,8 @@ async function main() {
   rmSync(upgradeDir, { recursive: true, force: true });
   cpSync(sourceDir, upgradeDir, { recursive: true, force: true });
   const inputManifest = JSON.parse(readFileSync(path.join(upgradeDir, 'asset-manifest.json'), 'utf8'));
-  if (!String(inputManifest.version || '').startsWith('0.2.')) {
-    throw new Error(`输入构建不是 V0.2：${inputManifest.version || '缺少版本号'}`);
+  if (!String(inputManifest.version || '').startsWith('0.3.')) {
+    throw new Error(`输入构建不是 V0.3：${inputManifest.version || '缺少版本号'}`);
   }
   const inputWorkerText = readFileSync(path.join(upgradeDir, 'sw.js'), 'utf8');
   const inputWorkerBuild = readBuildFromWorker(inputWorkerText).manifest;
@@ -837,7 +837,7 @@ async function main() {
 
     const installed = await cacheSnapshot(tabA);
     const baseCache = `mofish-static-${manifest.buildId}`;
-    check('V0.2 首装创建与清单匹配的真实 CacheStorage',
+    check('V0.3 首装创建与清单匹配的真实 CacheStorage',
       installed.names.includes(baseCache), installed.names.join(', '));
     const initialCacheUrls = installed.entries.filter(item => item.cache === baseCache).map(item => item.url);
     check('首次 2D 启动缓存 shell、未预取延迟 3D 资源',

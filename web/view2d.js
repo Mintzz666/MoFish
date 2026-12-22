@@ -20,6 +20,7 @@ export function createView2D({
   reduceMotion = false,
   onPickFish = () => {},
   onEat = () => {},
+  placeFood = () => false,
   onFeed = () => {},
   canFeed = () => true,
   quality = 'high'
@@ -432,12 +433,20 @@ export function createView2D({
     }
   }
 
+  // Project each root onto the same curved sand edge used in drawBackground.
+  function substrateY(item) {
+    const x = clamp(item.x, 0, 1);
+    const t = x + .1 * x * (1 - x) * (1 - 2 * x);
+    const wave = -42 * (1-t)**2 * t + 24 * (1-t) * t*t - 6 * t**3;
+    return H * .84 + wave + 3 + item.z * Math.min(24, H * .075);
+  }
+
   function drawPlant(item, t) {
     const a = decorAppearance('plant', item.type, item.seed);
     if (!a) return;
     const baseX = item.x * W;
-    const baseY = H * 0.84 - (1 - item.z) * 26;
-    const scale = clamp(H / 460, 0.7, 1.5) * item.scale * (0.95 + item.z * 0.3) * 1.25;
+    const baseY = substrateY(item);
+    const scale = clamp(H / 440, 0.46, 1.45) * item.scale * (0.95 + item.z * 0.3) * 1.25;
     const rnd = mulberry32(item.seed);
     const swayScale = reduceMotion ? 0.25 : 1;
     const sway = Math.sin(t * 0.55 + item.seed % 11) * 3 * scale * swayScale;
@@ -628,8 +637,8 @@ export function createView2D({
     if (!cached) return;
     const { appearance: a } = cached;
     const x = item.x * W;
-    const y = H * 0.84 - (1 - item.z) * 16;
-    const s = (a.params.size || 0.24) * 280 * item.scale * (0.8 + item.z * 0.4);
+    const y = substrateY(item);
+    const s = (a.params.size || 0.24) * Math.min(H * .78, 280) * item.scale * (0.8 + item.z * 0.4);
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(s, s);
@@ -653,7 +662,7 @@ export function createView2D({
     if (!cached) return;
     const { appearance: a } = cached;
     const x = item.x * W;
-    const y = H * 0.84 - (1 - item.z) * 14;
+    const y = substrateY(item);
     const s = (a.params.length || 0.6) * 175 * item.scale;
     ctx.save();
     ctx.translate(x, y);
@@ -690,7 +699,8 @@ export function createView2D({
     const a = agent.appearance;
     const type = FISH_TYPE_BY_ID[agent.fish.species] || FISH_TYPE_BY_ID.sunset;
     const props = fishProportions(agent.fish.growth);
-    const scale = (H / 460) * 53 * (type.body.len / 0.62) * fishSizeFactor(agent.fish.growth) * a.lenScale;
+    const size = fishSizeFactor(agent.fish.growth);
+    const scale = Math.min(W * .175, Math.max(32, H * .135)) * (type.body.len / .62) * (.33 + .74 * size) * a.lenScale;
     const bodyLen = scale * 1.5;
     const depth = type.body.depth * bodyLen;
     const swimMotion = reduceMotion ? 0.38 : 1;
@@ -800,11 +810,11 @@ export function createView2D({
     // 眼睛
     ctx.fillStyle = a.eye;
     ctx.beginPath();
-    ctx.arc(bodyLen * 0.34, -depth * 0.1, bodyLen * 0.021 * props.eye, 0, TAU);
+    ctx.arc(bodyLen * 0.34, -depth * 0.1, Math.max(1.05, bodyLen * .022 * props.eye), 0, TAU);
     ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath();
-    ctx.arc(bodyLen * 0.35, -depth * 0.12, bodyLen * 0.008, 0, TAU);
+    ctx.arc(bodyLen * 0.35, -depth * 0.12, Math.max(.43, bodyLen * .008), 0, TAU);
     ctx.fill();
     ctx.restore();
   }
@@ -905,6 +915,7 @@ export function createView2D({
     if (!gesture || gesture.multi || event.type === 'pointercancel') return;
     if (now() - gesture.downAt > 500 || gesture.maxDistance > 8) return;
     const p = pointerToLocal(event);
+    if(placeFood(p.x/W,p.y/H))return;
     let picked = null;
     let best = 34;
     for (const agent of agentList) {
@@ -966,6 +977,7 @@ export function createView2D({
 
   return {
     setState, setNight, setBackdrop, resize, feedRandom, spawnFood, captureFrame,
+    feedAt(u,v){ if(spawnFood(W*u,H*Math.min(.64,v),6))onFeed({source:'point'}); },
     get captureReady() { return !disposed && !contextLost && hasRenderedFrame && canvas.width === frameWidth && canvas.height === frameHeight; },
     get lightingMix() { return nightMix; },
     setQualityPolicy,

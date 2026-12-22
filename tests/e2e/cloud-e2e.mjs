@@ -15,7 +15,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { writeFileSync, mkdirSync, rmSync, mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createFakeSupabase, makeAccessToken } from '../fake-supabase/supabase-fake.mjs';
 import { startFakeServer } from '../fake-supabase/server.mjs';
 import { startPreviewServer } from '../../scripts/serve.mjs';
@@ -620,7 +620,7 @@ async function newContextPage(browserWs, label) {
   const target = list.find(t => t.id === targetId);
   const page = await connect(target.webSocketDebuggerUrl);
   // 同步用例使用 2D，避免多个后台软件 WebGL 场景争抢 CPU；E 独立验证真正 3D。
-  await page.send('Page.addScriptToEvaluateOnNewDocument', {
+  if (label !== 'portable') await page.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `try { localStorage.setItem('mofish.prefs', JSON.stringify(${JSON.stringify(label === 'E' ? {quality:'low'} : {renderer:'2d',quality:'low'})})); } catch {}`
   });
   page.label = label;
@@ -687,7 +687,7 @@ async function main() {
   console.log(`预览 ${preview.url} · 假后端 ${fakeServer.url} · _headers 规则 ${preview.rules.length} 条`);
 
   // 2) 每轮独立 profile 与由浏览器分配的端口，避免两轮测试互相删除文件或连接到旧进程。
-  chrome = spawn(CHROME, ['--headless=new', '--mute-audio', '--disable-gpu', '--hide-scrollbars', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader',
+  chrome = spawn(CHROME, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--mute-audio', '--disable-gpu', '--hide-scrollbars', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader',
     ...(process.env.MOFISH_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     // 自动化下必须关掉后台节流，否则隐藏页面的 setTimeout（去抖写入）会被推迟到 3 秒以上，
     // 让「等待去抖窗口」的断言变成随机失败。
@@ -719,6 +719,68 @@ async function main() {
   const raw = await connect(version.webSocketDebuggerUrl, { pageDomains: false });
   browserWs = { send: raw.send };
 
+  if (process.env.MOFISH_E2E_PORTABLE_ONLY === '1') {
+    execFileSync('node', ['scripts/build-portable.mjs'], {cwd: repo});
+    const file=pathToFileURL(path.join(repo,'.local/MoFish.html')).href;
+    const page=await newContextPage(browserWs,'portable');
+    await page.setViewport(1440,900,false);
+    await page.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+    await page.goto(file);
+    const ready=await waitFor(page,"window.__mofish?.renderer==='3d' && window.__mofish?.performanceInfo?.frames>2",{timeoutMs:45000});
+    check('本机版双击离线打开，首次进入就是立体鱼缸',ready);
+    if(!ready)throw Error('无法打开本机版');
+    check('离线版隐藏不可用的账号入口',await page.evaluate("document.getElementById('account-button').getClientRects().length===0"));
+    await page.shot('portable-desktop.png');
+    const ids=await page.evaluate("window.__mofish.state.fish.map(f=>f.id).join(',')");
+    await page.click('#more-button');
+    await page.click('#night');
+    await page.goto(file);
+    await waitFor(page,"window.__mofish?.renderer==='3d' && window.__mofish?.performanceInfo?.frames>2");
+    check('重新打开后保留原来小鱼和夜晚',await page.evaluate("window.__mofish.state.night && window.__mofish.state.fish.map(f=>f.id).join(',')")===ids);
+    async function checkAfterResize(label) {
+      const frames=await page.evaluate('window.__mofish.performanceInfo.frames');
+      const drawn=await waitFor(page,`window.__mofish.performanceInfo.frames > ${frames+2}`,{timeoutMs:20000});
+      check(label+'调整尺寸后持续绘制',drawn);
+      if(!drawn)throw Error('调整尺寸后画面未恢复');
+    }
+    await page.setViewport(820,1180,true);
+    await page.evaluate("window.scrollTo(0,0)");
+    await checkAfterResize('平板');
+    await page.shot('portable-tablet.png');
+    check('平板竖屏没有横向溢出',await page.evaluate('document.documentElement.scrollWidth<=innerWidth'));
+    await page.setViewport(390,844,true);
+    await checkAfterResize('手机');
+    await page.shot('portable-phone.png');
+    await page.click('#focus-view');
+    await checkAfterResize('竖屏近景');
+    await sleep(1600);
+    await page.shot('portable-close.png');
+    await page.click('#take-photo');
+    check('离线静静看看鱼也可以拍照',await waitFor(page,"document.getElementById('photo-preview').naturalWidth>0"));
+    await page.click('#photo-close');
+    await page.click('#focus-view');
+    check('打开本机版和拍照均没有发起联网请求',!page.events.some(e=>e.method==='Network.requestWillBeSent' && /^https?:/.test(e.params.request.url)));
+    check('本机版操作没有未捕获错误',!page.events.some(e=>e.method==='Runtime.exceptionThrown'));
+    const broken=await newContextPage(browserWs,'rescue');
+    const badSave='{"fish":[invalid';
+    await broken.send('Page.addScriptToEvaluateOnNewDocument',{source:`localStorage.setItem('mofish.v1',${JSON.stringify(badSave)})`});
+    await broken.goto(preview.url+'/');
+    await waitFor(broken,'Boolean(window.__mofish)');
+    const retained=await broken.evaluate(`(()=>{window.dispatchEvent(new Event('pagehide'));document.dispatchEvent(new Event('visibilitychange'));return {raw:localStorage.getItem('mofish.v1'),warning:!document.getElementById('persistence-warning').hidden,disabled:document.getElementById('feed').disabled}})()`);
+    check('损坏存档在离开和返回后逐字保留，明确提醒且禁止覆盖',retained.raw===badSave && retained.warning && retained.disabled);
+    await broken.click('#more-button');await broken.click('#storage-button');
+    check('损坏存档可以导出原件',await broken.evaluate("document.getElementById('original-save').getClientRects().length>0"));
+    await broken.shot('guest-rescue.png');
+    const denied=await newContextPage(browserWs,'denied');
+    await denied.send('Page.addScriptToEvaluateOnNewDocument',{source:"Object.defineProperty(window,'localStorage',{get(){throw Error('denied')}})"});
+    await denied.goto(file);
+    check('全面禁用存储后仍可打开鱼缸并看到保存提醒',await waitFor(denied,"window.__mofish?.performanceInfo?.frames>1&&!document.getElementById('persistence-warning').hidden",{timeoutMs:30000}));
+    const failures=results.filter(r=>!r.ok);
+    console.log('Portable and recovery',results.length-failures.length,'/',results.length);
+    if(failures.length)process.exitCode=1;
+    return;
+  }
+
   const deviceA = await newContextPage(browserWs, 'A');
   await deviceA.setViewport(1440, 900, false);
   await deviceA.goto(preview.url + '/');
@@ -727,7 +789,7 @@ async function main() {
     && lazy3dAssets.some(asset => e.params.request.url.endsWith('/' + asset)));
   check('新建 2D 会话不会请求延迟 3D 文件', lazy3dAssets.length > 0 && initial3dRequests.length === 0,
     initial3dRequests.map(e => e.params.request.url).join(', ') || `监测 ${lazy3dAssets.length} 个 3D 资源`);
-  check('顶栏显示 V0.2 测试版', (await deviceA.evaluate(`document.getElementById('app-version').textContent.trim()`)).includes('V0.2'));
+  check('顶栏显示 V0.3 测试版', (await deviceA.evaluate(`document.getElementById('app-version').textContent.trim()`)).includes('V0.3'));
 
   if (process.env.MOFISH_E2E_DIALOG_ESCAPE_ONLY === '1') {
     await deviceA.click('#more-button');
@@ -856,7 +918,7 @@ async function main() {
       await assertResponsiveMoreMenu(layoutPage,width,height);
     }
     const failed=results.filter(r=>!r.ok);
-    console.log(`\n=== V0.2 菜单布局专项：${results.length-failed.length}/${results.length} 通过 ===`);
+    console.log(`\n=== V0.3 菜单布局专项：${results.length-failed.length}/${results.length} 通过 ===`);
     if (failed.length) for (const f of failed) console.log(` - ${f.name}${f.detail ? ` (${f.detail})` : ''}`);
     writeFileSync(path.join(RUN_DIR,'result.json'),JSON.stringify(results,null,2));
     return failed.length;
@@ -884,7 +946,7 @@ async function main() {
       await capturePage.shot(`v02-390-layout-final-${renderer}.png`);
     }
     const failed=results.filter(r=>!r.ok);
-    console.log(`\n=== V0.2 最终截图专项：${results.length-failed.length}/${results.length} 通过 ===`);
+    console.log(`\n=== V0.3 最终截图专项：${results.length-failed.length}/${results.length} 通过 ===`);
     if (failed.length) for (const f of failed) console.log(` - ${f.name}${f.detail ? ` (${f.detail})` : ''}`);
     writeFileSync(path.join(RUN_DIR,'result.json'),JSON.stringify(results,null,2));
     return failed.length;
@@ -994,7 +1056,7 @@ async function main() {
         scenario.mobile, scenario.renderer, scenario.night, captureShot);
     }
     const failed = results.filter(r => !r.ok);
-    console.log(`\n=== V0.2 布局专项结果：${results.length - failed.length}/${results.length} 通过，覆盖 ${scenarios.length} 种视口/主题/渲染组合 ===`);
+    console.log(`\n=== V0.3 布局专项结果：${results.length - failed.length}/${results.length} 通过，覆盖 ${scenarios.length} 种视口/主题/渲染组合 ===`);
     if (failed.length) for (const f of failed) console.log(` - ${f.name}${f.detail ? ` (${f.detail})` : ''}`);
     writeFileSync(path.join(RUN_DIR, 'result.json'), JSON.stringify(results, null, 2));
     return failed.length;
@@ -1377,7 +1439,7 @@ async function main() {
   await sleep(400);
   check('阶段 B：存档为 v2', (await devicePhaseB.evaluate('window.__mofish?.version')) === 2);
   check('阶段 B：持久鱼缸存档仍为版本 2', (await devicePhaseB.evaluate(`JSON.parse(localStorage.getItem('mofish.v1')).version`)) === 2);
-  check('阶段 B：顶栏显示 V0.2 测试版', (await devicePhaseB.evaluate(`document.getElementById('app-version').textContent.trim()`)).includes('V0.2'));
+  check('阶段 B：顶栏显示 V0.3 测试版', (await devicePhaseB.evaluate(`document.getElementById('app-version').textContent.trim()`)).includes('V0.3'));
   check('默认观赏模式与选中标签一致', await devicePhaseB.evaluate(`window.__mofish.editMode === 'view' && document.getElementById('mode-view').getAttribute('aria-pressed') === 'true'`));
   check('阶段 B：默认使用 3D 渲染', (await devicePhaseB.evaluate('window.__mofish?.renderer')) === '3d');
   await assertWaterDoesNotFeed(devicePhaseB, '3D');
@@ -1418,6 +1480,9 @@ async function main() {
   check('造景实际几何底部贴合起伏沙面', await devicePhaseB.evaluate(`(()=>{const f=window.__mofish.selectionFeedback;return Math.abs(f.bottomY-f.sandY)<1e-6;})()`));
   await devicePhaseB.evaluate(`window.scrollTo(0,0);new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
   await devicePhaseB.shot('09-selected-rock-desktop.png');
+  await devicePhaseB.evaluate("window.dispatchEvent(new Event('pagehide'))");
+  check('预览时离开页面也没有把临时物件写入存档', await devicePhaseB.evaluate("JSON.parse(localStorage.getItem('mofish.v1')).decor.length") === decorBefore);
+  await devicePhaseB.click('#decor-confirm');
   const rotBefore = await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.rot');
   await devicePhaseB.click('#decor-rotate');
   const rotAfter = await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.rot');
@@ -1427,7 +1492,6 @@ async function main() {
   const seedAfter = await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.seed');
   check('换个造型只改 seed', seedBefore !== seedAfter);
   check('换造型重建后仍高亮当前物件', await devicePhaseB.evaluate(`window.__mofish.selectionFeedback.visible && window.__mofish.selectionFeedback.id === window.__mofish.selectedDecor && window.__mofish.selectionFeedback.intensity > 0.5`));
-  await devicePhaseB.click('#decor-confirm');
   // 撤销一次回到「换造型」之前（seed 恢复），再撤销一次回到「旋转」之前（角度恢复）
   await devicePhaseB.click('#decor-undo');
   check('撤销恢复上一个造型', (await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.seed')) === seedBefore);
@@ -1508,7 +1572,7 @@ async function main() {
   await devicePhaseB.click('#add-plant');
   const retainedDecorId = await devicePhaseB.evaluate('window.__mofish.selectedDecor');
   await devicePhaseB.click('#mode-view');
-  check('离开布景会确认并保存当前位置', await devicePhaseB.evaluate(`window.__mofish.editMode==='view' && JSON.parse(localStorage.getItem('mofish.v1')).decor.some(d=>d.id===${JSON.stringify(retainedDecorId)})`));
+  check('退出时未确认的造景不进入存档', await devicePhaseB.evaluate(`window.__mofish.editMode==='view' && !JSON.parse(localStorage.getItem('mofish.v1')).decor.some(d=>d.id===${JSON.stringify(retainedDecorId)})`));
   // 冻结游客自然成长时钟，避免 15 秒定期结算刚好落入 700ms 逗鱼/声音断言窗口。
   await devicePhaseB.evaluate(`window.__playRealNow=Date.now;const stamp=Date.now();Date.now=()=>stamp;document.dispatchEvent(new Event('visibilitychange'));`);
   const beforePlay = await devicePhaseB.evaluate('JSON.stringify(window.__mofish.state.fish)');

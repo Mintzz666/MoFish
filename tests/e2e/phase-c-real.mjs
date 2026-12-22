@@ -407,7 +407,7 @@ async function startChrome() {
   tempDir = mkdtempSync(path.join(os.tmpdir(), 'mofish-phase-c-real-'));
   profileDir = path.join(tempDir, 'profile');
   chrome = spawn(executable, [
-    '--headless=new',
+    '--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking',
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-networking',

@@ -9,7 +9,7 @@ import {
   MAX_FISH, STATE_VERSION, STAGES, GROWTH, DECOR_KINDS, DECOR_MAX, FISH_TYPES,
   initial, makeFish, validate, catchUp, eat, canonicalState, cloneState,
   addDecor, removeDecor, reshuffleDecor, changeDecorType, updateDecor, stageOf, ageDays, growthToNextStage,
-  fishAppearance, decorAppearance
+  fishAppearance, decorAppearance, temperament
 } from './model.js';
 import { DECOR_KINDS as KIND_META } from './catalog.js';
 import { createAmbientAudio } from './audio.js';
@@ -41,7 +41,7 @@ import { createCollaborationRouter } from './cloud/collaboration-router.js';
 import { createSharingUI } from './ui/sharing.js';
 
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = typeof __MOFISH_VERSION__ === 'string' ? __MOFISH_VERSION__ : '0.2.0';
+const APP_VERSION = typeof __MOFISH_VERSION__ === 'string' ? __MOFISH_VERSION__ : '0.3.0';
 const SOURCE_SHA = typeof __MOFISH_SOURCE_SHA__ === 'string' ? __MOFISH_SOURCE_SHA__ : 'development';
 const BUILD_ENTRY = import.meta.url;
 const bootAt = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -49,21 +49,24 @@ let canvas = $('tank');
 const floatBar = $('decor-float');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const PREFS_KEY = 'mofish.prefs';
+// Safari private settings may reject even the localStorage getter.
+let storage = null;
+try { storage = window.localStorage; } catch { /* keep the aquarium usable in memory */ }
 
 // ------------------------------------------------------------------ 本机偏好（不进存档/不上云）
 function readPrefs() {
   try {
-    const raw = localStorage.getItem(PREFS_KEY);
+    const raw = storage.getItem(PREFS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch { return {}; }
 }
 function writePrefs(patch) {
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...readPrefs(), ...patch })); } catch { /* 隐私模式忽略 */ }
+  try { storage.setItem(PREFS_KEY, JSON.stringify({ ...readPrefs(), ...patch })); } catch { /* 隐私模式忽略 */ }
 }
 const prefs = readPrefs();
-let backdropPref = readBackdropPref(localStorage);
+let backdropPref = readBackdropPref(storage);
 const isPhone = matchMedia('(max-width: 720px)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 let quality = ['auto','low','high'].includes(prefs.quality) ? prefs.quality : 'auto';
 let stageVisible = true;
@@ -86,7 +89,7 @@ function supportsWebGL() {
 }
 
 // ------------------------------------------------------------------ 本地状态与云栈
-const store = createLocalStore(localStorage);
+const store = createLocalStore(storage);
 const config = readCloudConfig(globalThis.__MOFISH_CONFIG__ || {});
 const stack = createCloudStack({ config, store, emailRedirectTo: location.origin + location.pathname });
 let accountUI = null;
@@ -101,14 +104,8 @@ let state;
 let guestStateActive = true;
 let loadWarning = false;
 {
-  let raw = null;
-  let saved = null;
-  try {
-    raw = localStorage.getItem(keys.guest());
-    saved = store.readGuest();
-  } catch { loadWarning = true; }
-  state = saved || initial();
-  if (raw !== null && !saved) loadWarning = true;
+  state = store.openGuest() || initial();
+  loadWarning = Boolean(store.guestIssue);
 }
 
 let viewMode = '3d';                 // '3d' | '2d'（渲染器）
@@ -117,9 +114,51 @@ let view = null;
 const fishCards = new Map();
 let decorPickerSignature = '';
 let activeFishId = null;
+let adoption=null, recentlyAdded=null, undoFishTimer=null;
+let lens='tank', feedPoint=false;
+function setLens(mode) {
+  lens = viewMode==='3d' ? mode : 'tank';
+  view?.frameView?.(lens,activeFishId);
+  $('lens').hidden=!observationUI?.active||viewMode!=='3d';
+  $('lens').textContent=lens==='tank'?'水下近景':lens==='fish'?'退出跟随':'看整缸';
+}
+function clearNewFish(){
+  recentlyAdded=null;
+  clearTimeout(undoFishTimer);
+  $('undo-fish').hidden=true;
+}
+function targetFood(enabled) {
+  feedPoint=Boolean(enabled&&canEditAquarium()&&editMode==='view'&&!observationUI?.active);
+  $('aim-feed').setAttribute('aria-pressed',String(feedPoint));
+  canvas.classList.toggle('aiming',feedPoint);
+  if(feedPoint) {
+    view?.setPlayMode?.(false);
+    $('play-mode').setAttribute('aria-pressed','false');
+    showTip('点一下想撒食的位置，再点「定点」可取消。');
+  } else showTip('轻触水面打个招呼，点小鱼看看。');
+}
+function placeFood(x,y){
+  if(!feedPoint)return false;
+  targetFood(false);
+  if(canEditAquarium())view?.feedAt?.(x,y);
+  return true;
+}
+
 let selectedDecorId = null;
 let pendingDecorId = null;
-let lastDragDecorId = null;
+let dragOrigin = null;
+function committedState() {
+  if (pendingDecorId) return {...state, decor:state.decor.filter(d=>d.id!==pendingDecorId)};
+  if (dragOrigin) return {...state, decor:state.decor.map(d=>d.id===dragOrigin.id ? dragOrigin : d)};
+  return state;
+}
+function cancelDrag(){
+  if (!dragOrigin) return;
+  state={...state, decor:state.decor.map(d=>d.id===dragOrigin.id ? dragOrigin : d)};
+  dragOrigin=null;
+  view?.setState(state);
+  refreshDecorPanel();
+}
 let toastTimer;
 const undoStack = createDecorHistory({ getScope: () => engine.generation });
 let lastStatusMessage = '';
@@ -171,7 +210,7 @@ function createView(kind) {
       night: state.night,
       backdrop: backdropPref,
       reduceMotion,
-      canFeed: canEditAquarium,
+      canFeed: canEditAquarium, placeFood,
       onPickFish: (id) => selectFish(id),
       onEat: (fishId) => handleEat(fishId),
       onFeed: () => showTip('小鱼正在赶来，今天也有好好吃饭。')
@@ -183,11 +222,12 @@ function createView(kind) {
     night: state.night,
     backdrop: backdropPref,
     reduceMotion,
-    canFeed: canEditAquarium,
+    canFeed: canEditAquarium, placeFood,
     onEat: (fishId) => handleEat(fishId),
     onPickFish: (id) => selectFish(id),
-    onPickDecor: (id) => { if (id) selectDecor(id); },
+    onPickDecor: (id) => { if (id && editMode==='decor') selectDecor(id); },
     onDecorMove: (id, transform, commit) => moveDecorFromView(id, transform, commit),
+    onDecorCancel: cancelDrag,
     onDecorCommit: (id, transform) => moveDecorFromView(id, transform, true),
     onFeed: () => showTip('小鱼正在赶来，今天也有好好吃饭。'),
     onError: (code) => {
@@ -232,6 +272,7 @@ async function setRenderer(kind, { silent = false } = {}) {
       toast(error.needsUpdate ? error.message : '3D 资源暂时未能加载，先用 2D 继续；联网后可以重试。');
     }
   }
+  targetFood(false);
   disposeView();
   replaceCanvas();
   viewMode = kind;
@@ -303,11 +344,12 @@ function updateRendererChrome() {
 }
 
 function applyEditMode(next) {
-  // 离开布景视作确认当前位置；换身份时旧id不在当前state中，绝不能写回旧物件。
+  // 新造景仅在点「放在这里」时提交。
   if (next === 'view' && pendingDecorId && state.decor.some(item => item.id === pendingDecorId) && canEditAquarium()) {
-    pendingDecorId = null;
-    save();
+    cancelPendingDecor();
+    toast('已取消还没放下的造景。');
   }
+  if(feedPoint)targetFood(false);
   const wasDecor = editMode === 'decor';
   if (next === 'decor') { observationUI?.setActive(false); openInspector(); }
   else if (wasDecor) $('inspector').open = false;
@@ -335,7 +377,7 @@ function showTip(text) { $('tank-tip').textContent = text; }
 const legacyEngine = createSyncEngine({
   api: stack.api,
   store,
-  getState: () => state,
+  getState: committedState,
   setState: (next) => { applyState(next); },
   initialState: () => initial(),
   isOnline: () => navigator.onLine !== false,
@@ -356,6 +398,7 @@ const legacyEngine = createSyncEngine({
       toast(s.message);
     }
     if (collaboration?.engine.isShared) return;
+    if (s.cacheFailed || (!s.user && guestStateActive && store.guestIssue)) showSaveProblem();
     if (accountUI) accountUI.render();
     refreshPanels();
     refreshSharedAccess();
@@ -365,15 +408,19 @@ const legacyEngine = createSyncEngine({
 
 const sharingApi = createSharingApi({ url: config.url, anonKey: config.anonKey, auth: stack.auth });
 const sharedEngine = createSharedSyncEngine({
-  api: sharingApi, store, getState: () => state, setState: next => applyState(next),
+  api: sharingApi, store, getState: committedState, setState: next => applyState(next),
   isOnline: () => navigator.onLine !== false,
   onStatus: snap => {
     if (!collaboration?.engine.isShared) return;
     $('save-status').textContent = ({synced:'已同步到共享鱼缸',syncing:'正在与伙伴同步…',offline:'离线 · 改动已保留',conflict:'同一物件有不同改动',signed_out:'共享权限已变更',error:'同步暂未完成'})[snap.status] || '连接共享鱼缸中…';
-    accountUI?.render(); refreshAll(); refreshSharedAccess();
+    accountUI?.render(); refreshAll();
+    if (snap.cacheFailed) showSaveProblem();
     if (snap.message && snap.message !== lastStatusMessage) { lastStatusMessage = snap.message; toast(snap.message); }
   }, onNotice: toast,
-  onRevoked: () => collaboration?.goPersonal({ force: true }).then(() => toast('已回到个人鱼缸。共享缸的本机未上传改动留作备份。')).catch(() => {})
+  onRevoked: ({backedUp}) => collaboration?.goPersonal({ force: true }).then(result => {
+    if(result?.ok)toast(backedUp ? '已回到个人鱼缸，共享缸的改动已备份。' : '已回到个人鱼缸。');
+    else toast('尚未回到个人鱼缸，请打开账号重试。');
+  }).catch(() => toast('请打开账号重试。'))
 });
 collaboration = createCollaborationRouter({legacy:legacyEngine, shared:sharedEngine, store, autoShared:collaborationEnabled, preparePersonal:async()=>{
   const userId=collaboration.context().user?.id;
@@ -386,12 +433,23 @@ collaboration = createCollaborationRouter({legacy:legacyEngine, shared:sharedEng
   return result;
 }, onModeChange:()=>{
   photoUI?.clear(); observationUI?.setActive(false);
-  undoStack.clear(); selectedDecorId=null; pendingDecorId=null; activeFishId=null; applyEditMode('view');
+  clearNewFish();
+  if($('storage-dialog').open)$('storage-dialog').close();
+  $('guest-copies').replaceChildren();
+  adoption=null;
+  if($('species-dialog').open)$('species-dialog').close();
+  dragOrigin=null;undoStack.clear(); selectedDecorId=null; pendingDecorId=null; activeFishId=null; applyEditMode('view');
 }});
 const engine = collaboration.engine;
-function canEditAquarium() { return !updateInProgress && (!collaborationEnabled || engine.canEdit); }
+function canEditAquarium() {
+  return !updateInProgress && engine.canEdit &&
+    (engine.isCloud || (!engine.session && guestStateActive)) &&
+    (engine.isCloud || !['unreadable','changed'].includes(store.guestIssue));
+}
 function refreshSharedAccess() {
-  if (!$('sharing-button')) return;
+  // During an update body.inert already blocks interaction. Preserve the
+  // current selection and layout in case the pending save needs a retry.
+  if (updateInProgress || !$('sharing-button')) return;
   $('sharing-button').hidden = !collaborationEnabled;
   const ctx = collaboration?.context();
   const names = {owner:'主人',editor:'一起照看',viewer:'仅观看'};
@@ -400,10 +458,12 @@ function refreshSharedAccess() {
   $('collaboration-copy').textContent = ctx?.role === 'viewer' ? '你正在安静观赏朋友的鱼缸，鱼儿和造景会随伙伴的更新而变化。' : '和伙伴一起照看。不同物件的改动会合并，同一物件有分歧时保留两份。';
   const signature = JSON.stringify([ctx?.user?.id,ctx?.aquariumId,ctx?.role,ctx?.isShared]);
   if (signature !== sharedSignature) { sharedSignature=signature; sharingUI?.render(); }
-  const readonly = ctx?.isShared && !engine.canEdit;
+  const readonly = !canEditAquarium();
+  $('aim-feed').disabled=readonly;
+  if(readonly&&feedPoint)targetFood(false);
   $('aquarium').dataset.readonly = String(Boolean(readonly));
   for (const id of ['feed','night','detail-rename','rename']) $(id).disabled = readonly;
-  $('import').disabled = Boolean(ctx?.isShared);
+  $('import').disabled = Boolean(ctx?.isShared || engine.openingPersonal || (engine.session && !engine.canEdit));
   $('import').title = ctx?.isShared ? '协作存档不能整缸覆盖；可先导出备份，退出账号后在游客模式导入。' : '';
   const importNote=$('import-note');
   if(importNote)importNote.textContent=ctx?.isShared ? '为保护伙伴的改动，云端协作存档不接受整缸导入。请先导出备份；需要查看旧存档时，退出账号后在游客模式导入。' : '导入会替换当前鱼缸，请先导出备份。旧版存档会自动升级，鱼的名字、成长和喂食记录都会保留。';
@@ -421,11 +481,14 @@ let persistedCanonical = canonicalState(state);
 
 function applyState(next) {
   if (engine.isCloud || engine.isShared) guestStateActive = false;
-  if (pendingDecorId && engine.isShared && !next.decor.some(item=>item.id===pendingDecorId)) {
-    pendingDecorId=null; selectedDecorId=null;
+  dragOrigin=null;
+  if (pendingDecorId && !next.decor.some(item=>item.id===pendingDecorId)) {
+    undoStack.discardObject(pendingDecorId);pendingDecorId=null; selectedDecorId=null;
     toast('鱼缸有新更新，尚未放下的造景已取消；可以重新摆放。');
   }
   state = next;
+  if(lens==='fish'&&!state.fish.some(f=>f.id===activeFishId))setLens('close');
+  if(recentlyAdded&&!state.fish.some(f=>f.id===recentlyAdded.id&&f.name===recentlyAdded.name&&!f.meals))clearNewFish();
   view?.setState(state);
   view?.setNight(state.night);
   refreshAll();
@@ -437,27 +500,36 @@ function persistLocal() {
     const ok = engine.persistLocal();
     if ($('persistence-warning')) $('persistence-warning').hidden = ok;
     if (!ok) observationUI?.setActive(false);
-    if (ok) persistedCanonical = canonicalState(state);
+    if (ok) persistedCanonical = canonicalState(committedState());
     else $('save-status').textContent = '本机缓存暂不可用，请用导出备份';
     return ok;
+  }
+  // A stale background page must not accumulate a second growth timeline.
+  if (['changed','unreadable'].includes(store.checkGuest())) {
+    showSaveProblem();
+    return false;
   }
   if (guestGrowthClock.settle(state, Date.now()) > 0) {
     view?.setState(state);
     refreshAll();
   }
-  const ok = store.writeGuest(state);
+  const ok = store.writeGuest(committedState());
+  if (!ok) showSaveProblem();
   if ($('persistence-warning')) $('persistence-warning').hidden = ok;
   if (!ok) observationUI?.setActive(false);
-  if (ok) persistedCanonical = canonicalState(state);
+  if (ok) persistedCanonical = canonicalState(committedState());
   return ok;
 }
 
-function hasLocalChanges() { return canonicalState(state) !== persistedCanonical; }
+function hasLocalChanges() { return canonicalState(committedState()) !== persistedCanonical; }
 
 function save({ silent = false } = {}) {
   state.savedAt = Date.now();
-  const ok = persistLocal();
-  if (engine.isCloud) engine.markDirty();
+  const ok = engine.isShared ? engine.markDirty() : persistLocal();
+  if (engine.isCloud && !engine.isShared) engine.markDirty();
+  if (engine.isShared && ok) persistedCanonical=canonicalState(committedState());
+  if (engine.isCloud && !ok) showSaveProblem();
+  if (ok && engine.isShared) $('persistence-warning').hidden=true;
   if (!silent) {
     if (ok && !engine.isCloud) $('save-status').textContent = '已保存到本机';
     if (!ok && !engine.isCloud) $('save-status').textContent = '未能保存，请导出';
@@ -475,7 +547,8 @@ function handleEat(fishId) {
     const res = engine.queueFeed(fishId, 1);
     if (!res.ok) {
       // 还没完成首次对账时无法可靠记账：提示一下，不本地加分（避免云端重复计算）。
-      if (res.skipped === 'guest') showTip('正在连接云端，这一口稍后再记。');
+      if(res.skipped==='storage'){showSaveProblem();showTip('这口进食没有保存，请释放空间后再喂。');return;}
+      if (res.skipped === 'guest') showTip('云端仍在连接，这一口没有记录。');
       return;
     }
     pendingBiteHint += 1;
@@ -495,9 +568,10 @@ function feed() {
 }
 
 // ------------------------------------------------------------------ 布景编辑
-function pushUndo() {
-  undoStack.push(state);
-  refreshDecorPanel();
+function editDecor(next, id) {
+  undoStack.record(state,next,id);
+  applyState(next);
+  if(!pendingDecorId)save();
 }
 
 function restoreFromUndo() {
@@ -505,12 +579,12 @@ function restoreFromUndo() {
   try {
     const next = undoStack.restore(state);
     if (!next) { refreshDecorPanel(); toast('没有可以撤销的操作了。'); return; }
-    pendingDecorId = null;
-    lastDragDecorId = null;
+    if(!next.decor.some(d=>d.id===pendingDecorId)) pendingDecorId=null;
+    dragOrigin=null;
     applyState(next);
     save();
     toast('已撤销上一步布景操作。');
-  } catch { toast('撤销失败，存档没有被改动。'); }
+  } catch { refreshDecorPanel();toast('这件造景已变化或没有空位，已保留当前布置。'); }
 }
 
 function openInspector() {
@@ -521,7 +595,7 @@ function openInspector() {
 
 function selectDecor(id) {
   if (!canEditAquarium()) return;
-  if (pendingDecorId && pendingDecorId !== id) confirmPendingDecor();
+  if (pendingDecorId && pendingDecorId !== id) cancelPendingDecor();
   selectedDecorId = id;
   if (pendingDecorId !== id) pendingDecorId = null;
   applyEditMode('decor');
@@ -532,12 +606,12 @@ function selectDecor(id) {
 function addDecorObject(kind) {
   if (!canEditAquarium()) return;
   if (viewMode === '2d') { toast('布景编辑需要 3D 模式，请先切回 3D。'); return; }
-  if (pendingDecorId) confirmPendingDecor();
+  if (pendingDecorId) { toast('请先放下或取消正在预览的造景。'); return; }
   const types = KIND_META[kind].types;
   const type = types[Math.floor(Math.random() * types.length)];
   try {
     const { state: next, object } = addDecor(state, kind, type.id);
-    pushUndo();
+    undoStack.record(state,next,object.id);
     state = next;
     pendingDecorId = object.id;
     selectedDecorId = object.id;
@@ -547,7 +621,7 @@ function addDecorObject(kind) {
     view?.selectDecor?.(object.id);
     // 3D 视图需要把新对象加进场景（setState 已经做了，这里只同步选中环）。
     refreshDecorPanel();
-    toast(`${object.type && KIND_META[kind].types.find((t) => t.id === object.type)?.name || KIND_META[kind].name}已经摆好；不满意可以「换个造型」或取消。`);
+    toast(`${object.type && KIND_META[kind].types.find((t) => t.id === object.type)?.name || KIND_META[kind].name}正在预览，点「放在这里」保存。`);
   } catch (err) {
     toast(err.message || '暂时放不下了。');
   }
@@ -556,48 +630,41 @@ function addDecorObject(kind) {
 function moveDecorFromView(id, transform, commit) {
   if (!canEditAquarium()) return;
   if (!state.decor.some((d) => d.id === id)) return;
-  if (lastDragDecorId !== id) {
-    pushUndo();
-    lastDragDecorId = id;
+  if(!dragOrigin)dragOrigin=state.decor.find(d=>d.id===id);
+  const next=updateDecor(state,id,transform).state;
+  if(commit){
+    const before={...state,decor:state.decor.map(d=>d.id===id?dragOrigin:d)};
+    dragOrigin=null;
+    undoStack.record(before,next,id);
   }
-  const { state: next } = updateDecor(state, id, transform);
-  state = next;
+  state=next;
   view?.setState(state);
   refreshDecorPanel();
-  if (commit) {
-    lastDragDecorId = null;
-    save();
-  }
+  if(commit&&!pendingDecorId)save();
 }
 
 function rotateDecor() {
   if (!canEditAquarium()) return;
   const item = state.decor.find((d) => d.id === selectedDecorId);
   if (!item) return;
-  pushUndo();
   const { state: next } = updateDecor(state, item.id, { rot: item.rot + Math.PI / 12 });
-  applyState(next);
-  save();
+  editDecor(next,item.id);
 }
 
 function scaleDecor(delta) {
   if (!canEditAquarium()) return;
   const item = state.decor.find((d) => d.id === selectedDecorId);
   if (!item) return;
-  pushUndo();
   const { state: next } = updateDecor(state, item.id, { scale: item.scale + delta });
-  applyState(next);
-  save();
+  editDecor(next,item.id);
 }
 
 function reshuffleSelectedDecor() {
   if (!canEditAquarium()) return;
   const item = state.decor.find((d) => d.id === selectedDecorId);
   if (!item) return;
-  pushUndo();
   const { state: next } = reshuffleDecor(state, item.id);
-  applyState(next);
-  save();
+  editDecor(next,item.id);
   toast('换了个造型；位置和大小保持不变。');
 }
 
@@ -605,10 +672,8 @@ function changeSelectedDecorType(typeId) {
   if (!canEditAquarium()) return;
   const item = state.decor.find((d) => d.id === selectedDecorId);
   if (!item || item.type === typeId) return;
-  pushUndo();
   const { state: next } = changeDecorType(state, item.id, typeId);
-  applyState(next);
-  save();
+  editDecor(next,item.id);
   const label = KIND_META[item.kind]?.types.find((t) => t.id === typeId)?.name;
   if (label) toast(`已换为「${label}」，位置和大小保持不变。`);
 }
@@ -617,23 +682,24 @@ function deleteSelectedDecor() {
   if (!canEditAquarium()) return;
   const item = state.decor.find((d) => d.id === selectedDecorId);
   if (!item) return;
-  pushUndo();
   const { state: next } = removeDecor(state, item.id);
   selectedDecorId = null;
   pendingDecorId = null;
   view?.selectDecor?.(null);
-  applyState(next);
-  save();
+  editDecor(next,item.id);
   toast('已经移走了。可以用「撤销」找回来。');
 }
 
 function confirmPendingDecor() {
   if (!canEditAquarium()) return;
   if (!pendingDecorId) return;
-  pendingDecorId = null;
-  save();
+  const id=pendingDecorId;
+  undoStack.discardObject(id);
+  undoStack.record(committedState(),state,id);
+  pendingDecorId=null;
+  const ok=save();
   refreshDecorPanel();
-  toast('摆好了。');
+  toast(ok?'摆好了。':'造景尚未保存，请保留此页并导出。');
 }
 
 function cancelPendingDecor() {
@@ -658,6 +724,12 @@ function selectedFish() {
 }
 
 function selectFish(id) {
+  if(observationUI?.active){
+    activeFishId=id;
+    refreshFishList();
+    if(viewMode==='3d')setLens('fish');
+    return;
+  }
   if (editMode === 'decor') applyEditMode('view');
   activeFishId = id;
   openInspector();
@@ -761,7 +833,8 @@ function refreshFishPanel() {
   const now = Date.now();
   $('detail-name').textContent = fish.name;
   $('detail-type').textContent = `${a.name} · ${stage.name}`;
-  renderGrowthJournal(document, fish);
+  renderGrowthJournal(document, fish, viewMode==='3d' ? temperament(fish).note : '');
+  $('follow-fish').hidden=viewMode!=='3d';
   $('detail-age').textContent = `${Math.max(1, Math.floor(ageDays(fish.born, now)) + 1)} 天`;
   $('detail-meals').textContent = `${fish.meals} 口`;
   $('detail-growth').textContent = `${Math.round(fish.growth * 100)}%`;
@@ -778,7 +851,7 @@ function refreshFishPanel() {
   }
   const pending = engine.isCloud ? engine.pendingFeeds : 0;
   $('detail-pending').hidden = !pending;
-  $('detail-pending').textContent = pending ? `还有 ${pending} 口进食待云端确认；已先记在本机，不会丢。` : '';
+  $('detail-pending').textContent = pending ? `还有 ${pending} 口进食待云端确认；等待同步后更新。` : '';
 }
 
 function refreshDecorPanel() {
@@ -862,6 +935,15 @@ function refreshDecorPanel() {
 
 // ------------------------------------------------------------------ 声音
 const ambientAudio = createAmbientAudio();
+function setVolume(level){
+  const value=Math.max(0, Math.min(100, Math.round(level)));
+  ambientAudio.setVolume(value/100);
+  $('water-volume').value=String(value);
+  $('water-level').textContent=value+'%';
+}
+setVolume(Number.isFinite(prefs.volume)?prefs.volume:55);
+$('water-volume').oninput=e=>setVolume(Number(e.target.value));
+$('water-volume').onchange=e=>writePrefs({volume:Number(e.target.value)});
 // 供导入存档流程统一挂起声音，避免覆盖期间出现杂音
 const audioCtx = { suspend: () => ambientAudio.suspendNow() };
 async function setSound(on) {
@@ -884,7 +966,12 @@ async function prepareGalleryDialog() {
 }
 observationUI = createObservationUI({
   canEnter: () => editMode === 'view' && Boolean(view) && !switchingRenderer && !updateInProgress,
-  onChange: () => { view?.resize?.(); markInteraction(); refreshPanels(); applyRuntimeActivity(); }
+  onChange: active => {
+    if(feedPoint)targetFood(false);
+    view?.resize?.();
+    setLens(active?'close':'tank');
+    markInteraction();refreshPanels();applyRuntimeActivity();
+  }
 });
 photoUI = createPhotoUI({
   capture: () => {
@@ -906,6 +993,11 @@ photoUI = createPhotoUI({
   },
   onNotice: toast
 });
+$('lens').onclick=()=>setLens(lens==='fish'?'close':lens==='tank'?'close':'tank');
+$('follow-fish').onclick=()=>{
+  if(!selectedFish()||viewMode!=='3d')return;
+  if(observationUI.setActive(true))setLens('fish');
+};
 $('take-photo').onclick = () => photoUI.open();
 $('field-guide').onclick = async () => {
   try {
@@ -922,7 +1014,9 @@ $('inspector-close').onclick = () => {
 };
 
 // ------------------------------------------------------------------ 交互接线
-$('feed').onclick = () => feed();
+$('feed').onclick = () => {if(feedPoint)targetFood(false);feed();};
+$('aim-feed').onclick=()=>targetFood(!feedPoint);
+document.addEventListener('keydown',event=>{if(feedPoint&&event.key==='Escape')targetFood(false);});
 $('add-fish').onclick = () => openSpeciesPicker();
 $('add-plant').onclick = () => addDecorObject('plant');
 $('add-rock').onclick = () => addDecorObject('rock');
@@ -996,9 +1090,7 @@ document.querySelectorAll('[data-decor-nudge]').forEach(button => {
     const item = state.decor.find(d => d.id === selectedDecorId);
     if (!item) return;
     const [dx, dz] = button.dataset.decorNudge.split(',').map(Number);
-    pushUndo();
-    applyState(updateDecor(state, item.id, { x: item.x + dx, z: item.z + dz }).state);
-    save();
+    editDecor(updateDecor(state, item.id, { x: item.x + dx, z: item.z + dz }).state,item.id);
   };
 });
 $('float-confirm').onclick = () => {
@@ -1040,29 +1132,58 @@ function openSpeciesPicker() {
     const note = document.createElement('small');
     note.textContent = type.note;
     btn.append(name, note);
-    btn.onclick = () => { addFish(type.id); $('species-dialog').close(); };
+    btn.onclick = () => previewFish(type.id);
     box.append(btn);
   });
+  resetPicker();
   $('species-dialog').showModal();
 }
 
-$('species-random').onclick = () => {
-  const type = FISH_TYPES[Math.floor(Math.random() * FISH_TYPES.length)];
-  addFish(type.id);
-  $('species-dialog').close();
-};
-
-function addFish(typeId) {
-  if (!canEditAquarium()) return;
-  if (state.fish.length >= MAX_FISH) return;
-  const fish = makeFish(state.fish.length, Date.now(), { species: typeId });
-  state.fish.push(fish);
-  activeFishId = fish.id;
-  applyState(state);
-  save();
-  if (viewMode === '3d') view?.setState(state);
-  toast(`${fish.name} 游进了你的水世界。`);
+function resetPicker(){
+  adoption=null;
+  $('adoption').hidden=true;
+  $('species-options').hidden=false;
+  $('species-random').hidden=false;
 }
+function previewFish(species){
+  const fish=makeFish(state.fish.length,Date.now(),{species});
+  adoption={fish,scope:engine.generation};
+  $('species-options').hidden=true;
+  $('species-random').hidden=true;
+  $('adoption').hidden=false;
+  $('new-fish-art').innerHTML=renderFishArtwork(fish);
+  $('new-fish-name').textContent=fish.name+' · '+fishAppearance(fish).name;
+  $('new-fish-note').textContent=temperament(fish).note+'。入缸后也可以给它改名。';
+  $('adopt').focus();
+}
+$('species-random').onclick=()=>previewFish(FISH_TYPES[Math.floor(Math.random()*FISH_TYPES.length)].id);
+$('choose-again').onclick=()=>{resetPicker();$('species-options').querySelector('button')?.focus();};
+$('adopt').onclick=()=>{
+  if(!adoption||adoption.scope!==engine.generation||!canEditAquarium()||state.fish.length>=MAX_FISH){
+    $('species-dialog').close();toast('鱼缸已变化，请重新选择小鱼。');return;
+  }
+  const fish={...adoption.fish,born:Date.now()};
+  adoption=null;
+  $('species-dialog').close();
+  clearNewFish();
+  activeFishId=fish.id;
+  applyState({...state,fish:[...state.fish,fish]});
+  const saved=save();
+  recentlyAdded={id:fish.id,name:fish.name,scope:engine.generation};
+  $('undo-fish').hidden=false;
+  undoFishTimer=setTimeout(clearNewFish,20000);
+  view?.greetFish?.(fish.id);
+  toast(saved?fish.name+' 游进了你的水世界。':'已经入缸，尚未保存。请先导出。');
+};
+$('undo-fish').onclick=()=>{
+  const last=recentlyAdded;clearNewFish();
+  if(!last||last.scope!==engine.generation||!canEditAquarium()||state.fish.length<=1)return;
+  const fish=state.fish.find(f=>f.id===last.id);
+  if(!fish||fish.meals||fish.name!==last.name||engine.pendingFeeds){toast('鱼缸已有新互动，已保留小鱼。');return;}
+  if(activeFishId===last.id)activeFishId=null;
+  applyState({...state,fish:state.fish.filter(f=>f.id!==last.id)});
+  if(save())toast('已撤销这次添鱼。');
+};
 
 function openFishDialog(id) {
   const fish = state.fish.find((f) => f.id === id);
@@ -1171,7 +1292,7 @@ function applyBackdrop(nextPref, { statusText, toastText } = {}) {
   const normalized = normalizeBackdrop(nextPref);
   backdropPref = normalized;
   view?.setBackdrop?.(backdropPref);
-  const saved = writeBackdropPref(backdropPref, localStorage);
+  const saved = writeBackdropPref(backdropPref, storage);
   if (!saved.ok && normalized.kind === 'custom') {
     syncBackdropDialog(`已应用「${normalized.name}」；浏览器存储空间不足，刷新页面后会恢复默认水色。`);
     toast('已换上背景图片（本机空间不足，刷新后将恢复默认）。');
@@ -1225,22 +1346,75 @@ $('backdrop-file')?.addEventListener('change', async (event) => {
 });
 
 // ------------------------------------------------------------------ 存档面板
-$('storage-button').onclick = () => { if ($('more-settings')) $('more-settings').open = false; $('storage-dialog').showModal(); };
-$('export').onclick = () => {
-  save();
-  const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `mofish-${new Date().toISOString().slice(0, 10)}.json`;
+function showSaveProblem(){
+  const alert=$('persistence-warning');
+  const issue=engine.isCloud?'':store.guestIssue;
+  alert.textContent=issue==='unreadable'?'旧存档无法读取，已保护原件。请从「更多 → 存档与恢复」导出原件或恢复备份。':
+    issue==='changed'?'另一页已保存新进度，本页暂停保存。请在「存档与恢复」导出本页或打开最新存档。':
+    '本机保存未完成。请保留这一页，在「更多 → 存档与恢复」导出备份。';
+  alert.hidden=false;
+  $('save-status').textContent=issue==='changed'||issue==='unreadable'?'已暂停保存':'本机保存未完成';
+  observationUI?.setActive(false);
+}
+function exportSave(raw, label){
+  const url=URL.createObjectURL(new Blob([raw],{type:'application/json'}));
+  const link=document.createElement('a');
+  link.href=url;
+  link.download='mofish-'+label+'-'+new Date().toISOString().slice(0,10)+'.json';
   link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast('存档已导出，请妥善保存。');
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function refreshRescue(){
+  const rows=store.guestBackups();
+  const issue=store.guestIssue;
+  $('guest-rescue').hidden=Boolean(engine.session||engine.isCloud||(!['changed','unreadable'].includes(issue)&&!rows.length));
+  $('original-save').hidden=issue!=='unreadable';
+  $('open-latest').hidden=issue!=='changed';
+  $('rescue-message').textContent=issue==='unreadable'?'原件未被覆盖。可导出原件，再导入一份可读存档。':
+    issue==='changed'?'请先导出本页想保留的内容，再打开最新存档。':'导入前的原件保留在本机。';
+  const list=$('guest-copies');list.replaceChildren();
+  for(const row of rows){
+    const button=document.createElement('button');
+    button.className='link-button';button.type='button';
+    button.textContent='导出 '+new Date(row.stamp).toLocaleString('zh-CN')+(row.state?' · '+row.state.fish.length+' 条鱼':' · 原件');
+    const line=document.createElement('div');
+    const remove=document.createElement('button');
+    remove.type='button';
+    remove.className='link-button danger';
+    remove.textContent='移除';
+    remove.setAttribute('aria-label','移除这份备份 '+new Date(row.stamp).toLocaleString('zh-CN'));
+    button.onclick=()=>{if(!engine.session)exportSave(row.raw,'backup');};
+    remove.onclick=()=>{
+      if(engine.session||!confirm('只移除这份旧备份，当前鱼缸不会变化。请确认已另存需要的原件。'))return;
+      if(!store.removeGuestBackup(row.key,row.raw))toast('备份已变化或暂时无法移除。');
+      refreshRescue();
+    };
+    line.append(button,remove);
+    list.append(line);
+  }
+}
+$('storage-button').onclick=()=>{ $('more-settings').open=false;refreshRescue();$('storage-dialog').showModal(); };
+$('original-save').onclick=()=>{if(!engine.session&&store.guestOriginal!=null)exportSave(store.guestOriginal,'original');};
+$('open-latest').onclick=()=>{
+  if(engine.session || !confirm('将打开另一页保存的鱼缸，本页未保存的改动会丢失。继续吗？'))return;
+  location.reload();
 };
+$('export').onclick=()=>{
+  if(!engine.session && !engine.isCloud && store.guestIssue==='unreadable')return exportSave(store.guestOriginal,'original');
+  exportSave(JSON.stringify(committedState(),null,2),'aquarium');
+  toast('已导出当前鱼缸。');
+};
+window.addEventListener('storage',event=>{
+  if((event.key===null||event.key===keys.guest())&&guestStateActive&&!engine.session&&store.checkGuest()){
+    showSaveProblem();refreshAll();
+    if($('storage-dialog').open)refreshRescue();
+  }
+});
 $('import').onclick = () => $('import-file').click();
 $('import-file').onchange = async (event) => {
   const file = event.target.files[0];
   if (!file) return;
-  if (engine.isShared) { toast('请先导出备份，退出账号后可在游客模式导入旧存档。'); event.target.value=''; return; }
+  if (engine.isShared || engine.openingPersonal || (engine.session && engine.canEdit === false)) { toast('请先导出备份，退出账号后可在游客模式导入旧存档。'); event.target.value=''; return; }
   const generation = engine.generation;
   try {
     if (file.size > 400000) throw new Error('too large');
@@ -1259,9 +1433,15 @@ $('import-file').onchange = async (event) => {
     }
     if (!engine.isCloud) {
       catchUp(next);
+      if (!store.writeGuest(next,{replace:true})) {
+        showSaveProblem();
+        toast('无法安全备份或另一页已有更新，已保留原缸。');
+        return;
+      }
       guestGrowthClock.reset(next);
     }
     photoUI?.clear();
+    clearNewFish(); activeFishId=null;
     selectedDecorId = null;
     pendingDecorId = null;
     undoStack.clear();
@@ -1283,12 +1463,14 @@ accountUI = createAccountUI({
   config,
   onSessionChange: () => {
     photoUI?.clear(); observationUI?.setActive(false);
-    if (!engine.isCloud) {
-      const guest = store.readGuest() || initial();
+    if (!engine.isCloud && !engine.session) {
+      const guest = store.openGuest() || initial();
       catchUp(guest);
       guestGrowthClock.reset(guest);
       guestStateActive = true;
       applyState(guest);
+      if (store.guestIssue) showSaveProblem();
+      else $('persistence-warning').hidden=true;
     }
     undoStack.clear();
     selectedDecorId = null;
@@ -1339,7 +1521,7 @@ updateRendererChrome();
 // 避免低端设备/软件渲染下首屏被 WebGL 初始化卡住。
 requestAnimationFrame(() => startViews());
 
-if (loadWarning) toast('自动存档暂不可用，或旧存档无法读取；请用导出保留进度。');
+if (loadWarning) showSaveProblem();
 else if (absent > 0.1) toast(`欢迎回来！离开的 ${Math.round(absent * 10) / 10} 小时里，小鱼又长大了一点。`);
 
 // 前台每15秒结算游客成长并存本机；账号仅落盘实质变更，不触发上传。
@@ -1357,7 +1539,7 @@ document.addEventListener('visibilitychange', () => {
     ambientAudio.suspendForBackground();
   } else {
     applyRuntimeActivity();
-    if (engine.isCloud) requestForegroundSync('visible');
+    if (engine.isCloud || engine.openingPersonal) requestForegroundSync('visible');
     else persistLocal();
     ambientAudio.resumeFromBackground().then(refreshAll).catch(() => {});
     refreshAll();
@@ -1365,7 +1547,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('focus', () => {
-  if (!document.hidden && engine.isCloud) requestForegroundSync('focus');
+  if (!document.hidden && (engine.isCloud || engine.openingPersonal)) requestForegroundSync('focus');
 });
 window.addEventListener('pagehide', () => {
   photoUI?.clear();
@@ -1388,7 +1570,7 @@ function requestForegroundSync(reason) {
   if (foregroundSyncTimer !== null) return;
   foregroundSyncTimer = setTimeout(() => {
     foregroundSyncTimer = null;
-    if (navigator.onLine === false || document.hidden || !engine.isCloud) return;
+    if (navigator.onLine === false || document.hidden || (!engine.isCloud && !engine.openingPersonal)) return;
     if (reason === 'online') engine.handleOnline();
     else engine.syncNow({reason:'foreground'}).catch(() => {});
   }, 200);
@@ -1415,7 +1597,7 @@ function showUpdate() {
   $('update-banner').hidden = !updateAvailable;
   $('update-copy').textContent = '有新的测试版本。当前改动保存后，可以更新。';
 }
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && location.protocol!=='file:') {
   navigator.serviceWorker.addEventListener('message', event => {
     if (event.data?.type === 'MOFISH_BUILD_QUERY') reportBuild();
     if (event.data?.type === 'MOFISH_SHELL_CACHED') {
@@ -1443,7 +1625,9 @@ if ('serviceWorker' in navigator) {
     reportBuild(); cacheUsedRenderer();
     registration.update().catch(() => {});
   }).catch(() => { $('offline-status').textContent = '离线资源暂未就绪，请联网使用。'; });
-} else $('offline-status').textContent = '此浏览器不支持离线缓存，请联网使用。';
+} else $('offline-status').textContent = location.protocol==='file:'
+  ? '本机体验版可直接离线打开。换设备前请导出存档。'
+  : '此浏览器不支持离线缓存，请联网使用。';
 $('update-button')?.addEventListener('click', async () => {
   if (!serviceWorkerRegistration?.waiting || updateInProgress) return;
   const generation = engine.generation;
@@ -1456,7 +1640,11 @@ $('update-button')?.addEventListener('click', async () => {
     document.body.inert = true;
     $('update-copy').textContent = '正在保存并核对当前鱼缸，请稍候…';
     $('update-banner').setAttribute('aria-busy','true');
-    if (!persistLocal()) throw new Error('本机保存未完成，请先导出备份。');
+    // A clean, superseded guest page can update without writing anything.
+    // A failed local edit, a drag, or an unreadable newer save still blocks it.
+    const cleanStaleGuest = guestStateActive && !engine.session && !engine.isCloud &&
+      !dragOrigin && store.checkGuest()==='changed' && !hasLocalChanges() && Boolean(store.readGuest());
+    if (!cleanStaleGuest && !persistLocal()) throw new Error('本机保存未完成，请先导出备份。');
     if (engine.isCloud) await engine.flush({reason:'app-update'});
     if (generation !== engine.generation) throw new Error('账号或鱼缸已变化，请确认当前内容后重新更新。');
     const snap = engine.snapshot;
@@ -1491,6 +1679,7 @@ window.__mofish = {
   get backdrop() { return backdropPref.kind === 'custom' ? 'custom' : backdropPref.presetId; },
   get lightingMix() { return view?.lightingMix ?? null; },
   get cameraInfo() { return view?.cameraInfo ?? null; },
+  get framing(){return lens;},
   get observing() { return Boolean(observationUI?.active); },
   get quality() { return quality; },
   get editMode() { return editMode; },

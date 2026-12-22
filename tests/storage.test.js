@@ -171,3 +171,65 @@ test('storage 抛异常（隐私模式配额）时返回 false 而不是崩掉',
   assert.deepEqual(store.listKeysForUser(ALICE), []);
   assert.equal(store.forgetUser(ALICE), 0);
 });
+
+test('另一页保存后，旧页即使在登录时读过新内容也不能自动覆盖', () => {
+  const raw = createMemoryStorage();
+  const first = createLocalStore(raw), second = createLocalStore(raw);
+  first.writeGuest(tankWith('开场'));
+  const old = second.openGuest();
+  assert.equal(first.writeGuest(tankWith('新进度')), true);
+  assert.equal(second.readGuest().fish[0].name, '新进度');
+  assert.equal(second.writeGuest(old), false);
+  assert.equal(second.writeGuest(old, {replace:true}), false);
+  assert.equal(second.guestIssue, 'changed');
+  assert.equal(second.openGuest().fish[0].name, '新进度');
+  assert.equal(second.writeGuest(tankWith('继续')), true);
+});
+
+test('不可读的档只允许明确恢复，先逐字保留原件，空间不足时原档不动', () => {
+  const raw = createMemoryStorage({[keys.guest()]:'{"fish":[损坏\n'});
+  const before = raw.getItem(keys.guest());
+  const store = createLocalStore(raw);
+  assert.equal(store.openGuest(), null);
+  assert.equal(store.guestIssue,'unreadable');
+  assert.equal(store.writeGuest(initial()),false);
+  const orig=raw.setItem;
+  raw.setItem=()=>{throw Error('空间不足');};
+  assert.equal(store.writeGuest(initial(),{replace:true}),false);
+  assert.equal(raw.getItem(keys.guest()),before);
+  raw.setItem=orig;
+  assert.equal(store.writeGuest(tankWith('恢复'),{replace:true}),true);
+  assert.equal(store.guestBackups()[0].raw,before);
+  assert.equal(store.openGuest().fish[0].name,'恢复');
+  assert.equal(store.guestIssue,'');
+});
+
+test('首次读取被拒后突然恢复，不能用空白鱼缸覆盖原有内容',()=>{
+  const raw=createMemoryStorage({[keys.guest()]:JSON.stringify(tankWith('原来的鱼'))});
+  const get=raw.getItem;
+  raw.getItem=()=>{throw Error('denied');};
+  const store=createLocalStore(raw);
+  assert.equal(store.openGuest(),null);
+  raw.getItem=get;
+  assert.equal(store.writeGuest(initial()),false);
+  assert.equal(store.guestIssue,'changed');
+  assert.equal(store.openGuest().fish[0].name,'原来的鱼');
+});
+
+test('导入备份已成功但存新档失败，自动保存仍受保护且重试不会产生重复备份',()=>{
+  const raw=createMemoryStorage({[keys.guest()]:'未识别原件'});
+  const store=createLocalStore(raw);
+  store.openGuest();
+  const write=raw.setItem;
+  raw.setItem=(k,v)=>{if(k===keys.guest())throw Error('full');write(k,v);};
+  assert.equal(store.writeGuest(initial(),{replace:true}),false);
+  raw.setItem=write;
+  assert.equal(store.writeGuest(initial()),false);
+  assert.equal(store.writeGuest(initial(),{replace:true}),true);
+  assert.equal(store.guestBackups().length,1);
+  const [backup]=store.guestBackups();
+  assert.equal(store.removeGuestBackup(keys.guest(),raw.getItem(keys.guest())),false);
+  assert.equal(store.removeGuestBackup(backup.key,'other'),false);
+  assert.equal(store.removeGuestBackup(backup.key,backup.raw),true);
+  assert.ok(store.readGuest());
+});

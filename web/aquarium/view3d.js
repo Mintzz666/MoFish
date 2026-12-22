@@ -5,11 +5,11 @@
 // - 每帧只更新 uniform / transform，不重建几何；只有阶段变化或换 seed 才重建单个对象。
 // - 所有 GPU 资源都能通过 dispose() 释放，供画质切换、2D 降级和页面卸载时使用。
 import * as THREE from 'three';
-import { TANK, QUALITY, createTankScene, sandHeightAt } from './scene.js';
+import { TANK, QUALITY, createTankScene, sandHeightAt, feedingPoint } from './scene.js';
 import { createFishMesh, disposeFish } from './fish.js';
 import { createDecorMesh, disposeDecor } from './decor.js';
 import { FISH_TYPE_BY_ID, DECOR_KINDS } from '../catalog.js';
-import { fishAppearance, decorAppearance, fishSizeFactor, stageOf } from '../model.js';
+import { fishAppearance, decorAppearance, fishSizeFactor, stageOf, temperament } from '../model.js';
 import { advanceMotion, damp, mixHeading, smoothstep, stepHeading } from './motion.js';
 import { createRenderPolicy } from '../render-policy.js';
 
@@ -30,9 +30,11 @@ export function createView3D({
   night = false,
   backdrop = null,
   onEat = () => {},
+  placeFood = () => false,
   onPickFish = () => {},
   onPickDecor = () => {},
   onDecorMove = () => {},
+  onDecorCancel = () => {},
   onDecorCommit = () => {},
   onError = () => {},
   onFeed = () => {},
@@ -73,6 +75,17 @@ export function createView3D({
   let lastPinch = 0;
   let nightTarget = night;
   let currentBackdrop = backdrop;
+  let following=null, closeAnchor=null;
+  function frameView(mode,id) {
+    following=mode==='fish'&&agents.has(id)?id:null;
+    // Portrait crops most of the tank. Keep a resident in the loose shot
+    // without inheriting a previous tight follow or changing the saved orbit.
+    closeAnchor = mode==='close' && !reduceMotion ? [...agents.values()].sort((a,b)=>
+      Math.abs(a.group.position.x)-Math.abs(b.group.position.x))[0]?.id : null;
+    const subject=agents.get(following || closeAnchor);
+    scene3d?.setFraming(following?'fish':mode==='tank'?'tank':'close',subject?.group.position,subject?.visualScale);
+    notifyInteraction();
+  }
   let needsResize = true;
   let requestedVisible = true;
   let appliedEffectsLevel = -1;
@@ -180,6 +193,7 @@ export function createView3D({
     state = next;
     if (!scene3d) return;
     syncFish(next.fish);
+    if((following&&!agents.has(following)) || (closeAnchor&&!agents.has(closeAnchor)))frameView('close');
     syncDecor(next.decor, { rebuild: rebuildDecor });
     if (selection && !next.decor.some((d) => d.id === selection)) selectDecor(null);
     updateSelectionRing();
@@ -198,18 +212,19 @@ export function createView3D({
       }
       const stage = stageOf(fish.growth);
       const stageIndex = stage.index;
-      const needRebuild = agent.stageIndex !== stageIndex || agent.typeId !== type.id;
+      const needRebuild = agent.stageIndex !== stageIndex || agent.typeId !== type.id || agent.fish.look?.seed!==fish.look?.seed;
       const appearance = fishAppearance(fish);
       if (needRebuild) {
         rebuildAgentMesh(agent, fish, type, appearance, stageIndex);
       }
+      agent.traits=temperament(fish);
       agent.fish = fish;
       agent.appearance = appearance;
-      const scale = type.body.len * fishSizeFactor(fish.growth) * appearance.lenScale * 1.58;
+      // Keep the smallest fry legible while preserving monotonic growth through adulthood.
+      const scale = type.body.len * appearance.lenScale * (.25 + 1.38 * fishSizeFactor(fish.growth));
       agent.group.scale.setScalar(scale);
-      if (agent.visualScale == null) agent.visualScale = scale;
       agent.visualScale = scale;
-      agent.baseSpeed = type.motion.speed * 0.75 * appearance.tempo;
+      agent.baseSpeed = type.motion.speed * (.66+.17*agent.traits.pace) * appearance.tempo;
       agent.turnRate = type.motion.turn;
       agent.wag = type.motion.wag;
       agent.freq = type.motion.freq;
@@ -293,6 +308,7 @@ export function createView3D({
         decorNodes.delete(id);
       }
     }
+    scene3d.shadeFootprints?.(decorNodes.values());
   }
 
   function createDecorNode(item, key) {
@@ -404,7 +420,7 @@ export function createView3D({
 
   // ---------------------------------------------------------------- 游动
   function updateFish(dt, time) {
-    const speedScale = reduceMotion ? 0.78 : 1;
+    const speedScale = (reduceMotion ? 0.78 : 1) * (1-.18*scene3d.night);
     const list = [...agents.values()];
     const playTargets = new Set();
     if (playMode && mode === 'view' && playPointerActive && playPoint && list.length) {
@@ -420,10 +436,13 @@ export function createView3D({
       if (!fish) continue;
       const type = FISH_TYPE_BY_ID[agent.typeId] || FISH_TYPE_BY_ID.sunset;
       const pos = agent.group.position;
-      const maxX = TANK.width / 2 - 0.22;
-      const maxZ = TANK.depth / 2 - 0.18;
-      const minY = 0.26;
-      const maxY = TANK.waterY - 0.2;
+      // Big fins and tails need room to turn without crossing glass or sand.
+      const extent = agent.visualScale;
+      const maxX = TANK.width / 2 - Math.max(.22, extent * .54);
+      const maxZ = TANK.depth / 2 - Math.max(.18, extent * .37);
+      const halfHeight = extent * type.body.depth * .58;
+      const minY = Math.max(.26, halfHeight + .09);
+      const maxY = TANK.waterY - Math.max(.2, halfHeight + .04);
 
       // 漫游目标缓慢换向：持续数秒横穿水域，随后在旧航向上平滑接入新目标。
       const reachedCruise = agent.cruiseTo && agent.cruiseBlendAge >= agent.cruiseBlendDuration && Math.hypot(agent.cruiseTo.x - pos.x, agent.cruiseTo.z - pos.z) < 0.38;
@@ -475,7 +494,7 @@ export function createView3D({
         agent.wander += dt * (0.42 + (type.motion.speed || 0.4) * 0.2);
         desired = Math.atan2(agent.cruise.z - pos.z, agent.cruise.x - pos.x);
         targetSpeed = agent.baseSpeed * (0.85 + 0.22 * Math.sin(time * 0.23 + agent.phase));
-        agent.playWeight = damp(agent.playWeight, playTargets.has(agent.id) ? 1 : 0, 2.2, dt);
+        agent.playWeight = damp(agent.playWeight, playTargets.has(agent.id) ? 1 : 0, 1.4+agent.traits.curiosity*2.2, dt);
         if (agent.playWeight > 0.005 && playPoint) {
           const dx = playPoint.x - pos.x;
           const dz = playPoint.z - pos.z;
@@ -492,7 +511,7 @@ export function createView3D({
         // 偶尔滑行一小段，给持续游动留出自然的节奏；追食期间不降低赶食速度。
         if (time >= agent.nextGlideAt) {
           agent.glideUntil = time + 0.55 + Math.random() * 0.55;
-          agent.nextGlideAt = agent.glideUntil + 11 + Math.random() * 14;
+          agent.nextGlideAt = agent.glideUntil + 6 + agent.traits.pace*10 + Math.random() * 9;
         }
         agent.glide = damp(agent.glide, time < agent.glideUntil ? 1 : 0, 3.2, dt);
         targetSpeed *= 1 - agent.glide * 0.72;
@@ -509,6 +528,8 @@ export function createView3D({
       for (const node of decorNodes.values()) {
         const appearance = node.group.userData.appearance;
         if (!appearance || appearance.kind === 'plant') continue;
+        const bounds=node.group.userData.geometry.boundingBox;
+        if(bounds && pos.y>node.group.position.y+bounds.max.y*node.group.scale.y+.14)continue;
         const r = (appearance.params.size || 0.24) * node.group.scale.y * 1.9 + 0.18;
         const dx = pos.x - node.group.position.x;
         const dz = pos.z - node.group.position.z;
@@ -526,13 +547,18 @@ export function createView3D({
         const dx = pos.x - other.group.position.x;
         const dz = pos.z - other.group.position.z;
         const dy = pos.y - other.group.position.y;
-        const dist = Math.hypot(dx, dz);
+        const dist = Math.hypot(dx, dz, dy);
         const personalSpace = FISH_RADIUS + (other.group.scale.x + agent.group.scale.x) * 0.78;
+        if (!target && agent.playWeight<.1 && dist>personalSpace && dist<1.45 && Math.abs(dy)<.4) {
+          const weight=agent.traits.shoal*.19*(1-dist/1.45);
+          desired=mixHeading(desired,other.heading,weight);
+          targetSpeed+=(other.speed-targetSpeed)*weight;
+        }
         if (dist < personalSpace && dist > 0.0001) {
           desired = Math.atan2(dz, dx);
           targetSpeed *= 0.85;
         }
-        if (Math.abs(dy) < 0.06 && dist < 0.05) pos.y += 0.004;
+        if (Math.abs(dy) < 0.06 && dist < 0.05) pos.y += (agent.id<other.id?-1:1)*dt*.11;
       }
 
       const previousHeading = agent.heading;
@@ -599,10 +625,8 @@ export function createView3D({
     const dt = clock.last ? Math.min((ts - clock.last) / 1000, 0.25) : 0;
     clock.last = ts;
     clock.time = t;
-    if (needsResize) {
-      scene3d.resize(canvas.clientWidth, canvas.clientHeight);
-      needsResize = false;
-    }
+    applyEffectsLevel();
+    flushSize();
     advanceMotion(dt,t,(step,time) => { updateFood(step,time); updateFish(step,time); });
     decorNodes.forEach((node) => {
       const uniforms = node.group.userData.material?.userData?.uniforms;
@@ -613,7 +637,6 @@ export function createView3D({
     }
     scene3d.update(dt, t);
     renderPolicy.recordWork(now() - workStartedAt, ts);
-    applyEffectsLevel();
     animationHandle = requestAnimationFrame(frame);
   }
 
@@ -745,6 +768,7 @@ export function createView3D({
           const [a, b] = [...pointers.values()];
           lastPinch = Math.hypot(a.x - b.x, a.y - b.y);
         }
+        if(dragState?.decorPicked)onDecorCancel();
         dragState = null;
         return;
       }
@@ -829,7 +853,7 @@ export function createView3D({
       const stateSnapshot = dragState;
       dragState = null;
       canvas.style.cursor = mode === 'decor' ? 'grab' : 'default';
-      if (event.type === 'pointercancel') return;
+      if (event.type === 'pointercancel') {if(stateSnapshot.decorPicked)onDecorCancel();return;}
       if (stateSnapshot.dragging && mode === 'decor' && stateSnapshot.hit?.kind === 'decor') {
         const node = decorNodes.get(stateSnapshot.hit.id);
         if (node) {
@@ -839,7 +863,10 @@ export function createView3D({
         }
         return;
       }
-      if (stateSnapshot.dragging || !stateSnapshot.singleFinger || now() - stateSnapshot.downAt > 500 || stateSnapshot.maxDistance > 8) return;
+      if (stateSnapshot.dragging || !stateSnapshot.singleFinger || stateSnapshot.maxDistance>8) return;
+      if(now()-stateSnapshot.downAt>500)return;
+      const end=getPointer(event);
+      if(mode==='view' && placeFood(end.x/end.width,end.y/end.height))return;
       const hit = stateSnapshot.hit;
       if (!hit) return;
       if (hit.kind === 'fish') {
@@ -915,6 +942,15 @@ export function createView3D({
     canvas.addEventListener('keydown', onKeyDown, { signal: listenerController.signal });
   }
 
+  function feedAt(u,v){
+    if(!scene3d||mode!=='view'||!canFeed())return;
+    const {x,z}=feedingPoint(scene3d.camera,u,v);
+    if(Number.isFinite(x)&&spawnFood(x,z,6)){
+      scene3d.addRipple(x,z,.6);
+      onFeed({x,z,source:'point'});
+    }
+  }
+
   function feedRandom(source = 'button') {
     if (canFeed() === false) return false;
     notifyInteraction();
@@ -930,6 +966,7 @@ export function createView3D({
     if (disposed) throw new Error('鱼缸画面已关闭，请重新打开后再拍。');
     if (contextLost) throw new Error('3D 画面已中断，请恢复画面后再拍。');
     if (!state || !scene3d) throw new Error('鱼缸画面尚未准备好，请稍后再拍。');
+    flushSize();
     return scene3d.captureFrame();
   }
 
@@ -973,9 +1010,13 @@ export function createView3D({
     return selection;
   }
 
-  function resize() {
-    needsResize = true;
-    if (scene3d) scene3d.resize(canvas.clientWidth, canvas.clientHeight);
+  // Changing the backing buffer clears it. Resize just before the next
+  // draw (or synchronous photo), never after a rendered frame.
+  function resize() { needsResize = true; }
+  function flushSize() {
+    if (!needsResize || !scene3d) return;
+    scene3d.resize(canvas.clientWidth, canvas.clientHeight);
+    needsResize = false;
   }
 
   function dispose() {
@@ -1001,7 +1042,7 @@ export function createView3D({
 
   return {
     setState, setMode, setPlayMode, greetFish, setNight, setBackdrop, feedRandom, resize, pause, resume, dispose,
-    captureFrame, resetCamera,
+    captureFrame, resetCamera, frameView, feedAt,
     get cameraInfo() { return getCameraInfo(); },
     setQualityPolicy, setActivity, notifyInteraction,
     selectDecor, getSelected, nudgeSelected,

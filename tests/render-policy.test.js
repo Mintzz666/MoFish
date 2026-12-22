@@ -46,6 +46,26 @@ test('visibility pauses rendering and resets the next frame timestamp', () => {
   assert.equal(policy.performanceInfo.active, true);
 });
 
+test('a slow first presentation cannot leave a recovered aquarium almost frozen', () => {
+  for (const quality of ['auto', 'low']) {
+    const policy = createRenderPolicy({ now: () => 0 });
+    policy.setQualityPolicy(quality);
+    assert.equal(policy.shouldRender(0), true);
+    policy.recordWork(350, 0);
+    // First presentation stalls for shader setup. Further callbacks arrive normally.
+    const frames = [];
+    for (let t = 2500; t <= 4500; t += 1000 / 60) {
+      if (!policy.shouldRender(t)) continue;
+      frames.push(t);
+      policy.recordWork(2, t);
+    }
+    assert.ok(frames.length >= 10, quality + ' should resume swimming without a tap');
+    assert.ok(frames.length <= 60, 'idle pacing still applies');
+    policy.setActivity({ visible: false });
+    assert.equal(policy.shouldRender(7000), false);
+  }
+});
+
 test('auto lowers one effect tier after two overloaded windows and restores after five fast windows plus cooldown', () => {
   const policy = createRenderPolicy({ now: () => 0 });
   policy.shouldRender(0);
@@ -91,4 +111,26 @@ test('asynchronous rasterizer delay participates in adaptive budget without repo
  assert.ok(policy.performanceInfo.presentationLagMs>80);
  assert.equal(policy.performanceInfo.lastWorkMs,.5);
  assert.equal(policy.shouldRender(150),true);
+});
+
+test('low effects leave room for a slow display while taps and recovery restore normal pacing', () => {
+  let now = 0;
+  const policy = createRenderPolicy({ now: () => now });
+  policy.setQualityPolicy('low');
+  assert.equal(policy.shouldRender(0), true);
+  policy.recordWork(1, 0);
+  assert.equal(policy.shouldRender(50), false);
+  assert.equal(policy.shouldRender(100), true);
+  now = 105;
+  policy.notifyInteraction();
+  assert.equal(policy.shouldRender(120), true);
+  for (now = 140; now < 3200; now += 20) {
+    if (policy.shouldRender(now)) policy.recordWork(1, now);
+  }
+  assert.equal(policy.performanceInfo.targetFps, 30);
+  let recovered = 0;
+  for (; now < 4200; now += 20) {
+    if (policy.shouldRender(now)) { recovered++; policy.recordWork(1, now); }
+  }
+  assert.ok(recovered >= 24 && recovered <= 26, 'normal idle pacing on 50 Hz callbacks');
 });

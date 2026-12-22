@@ -105,6 +105,7 @@ export function createSyncEngine({
   const hydrationPromises = new Map();
   let settleToken = 0;
   let disposed = false;
+  let cacheFailed = false;
 
   const configured = Boolean(api?.configured);
 
@@ -122,6 +123,7 @@ export function createSyncEngine({
       aquariumId,
       revision: baseRevision,
       baseRevision,
+      cacheFailed,
       dirty: isDirty(),
       busy: Boolean(inFlight || settling || pushingFeeds || (hydrationCounts.get(generation) || 0) > 0 || (status === STATUS.SYNCING && timer === null)),
       lastGrowthAt,
@@ -193,13 +195,19 @@ export function createSyncEngine({
     const uid = userId();
     if (mode !== 'cloud' || !uid || !aquariumId) return false;
     const state = getState();
-    store.writeAccountState(uid, aquariumId, state);
-    store.writeCurrent(uid, { aquariumId, revision: baseRevision, lastGrowthAt });
-    store.writeFeeds(uid, aquariumId, feedQueue);
-    if (conflict) store.writePending(uid, aquariumId, state, conflict.baseRevision ?? baseRevision);
-    else if (isDirty()) store.writePending(uid, aquariumId, state, baseRevision);
-    else store.clearPending(uid, aquariumId);
-    return true;
+    const pendingOK = conflict || isDirty()
+      ? store.writePending(uid, aquariumId, state, conflict?.baseRevision ?? baseRevision)
+      : store.clearPending(uid, aquariumId);
+    if (!pendingOK) {
+      if (!cacheFailed && (conflict || isDirty())) store.writeBackup(uid, aquariumId, state);
+      cacheFailed = true;
+      return false;
+    }
+    const stateOK = store.writeAccountState(uid, aquariumId, state);
+    const indexOK = store.writeCurrent(uid, { aquariumId, revision: baseRevision, lastGrowthAt });
+    const feedsOK = store.writeFeeds(uid, aquariumId, feedQueue);
+    cacheFailed = !(pendingOK && stateOK && indexOK && feedsOK);
+    return !cacheFailed;
   }
 
   // ------------------------------------------------------------------ 进食记账
@@ -241,7 +249,11 @@ export function createSyncEngine({
       ? globalThis.crypto.randomUUID()
       : `op-${now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     feedQueue.push({ op, fishId: String(fishId).slice(0, 100), bites: Math.max(1, Math.min(8, Math.floor(bites) || 1)), at: now() });
-    persistFeeds();
+    if (!persistFeeds()) {
+      feedQueue.pop();
+      setStatus(STATUS.ERROR, '这口进食没能保存。请释放本机空间后再喂。');
+      return { ok: false, skipped: 'storage' };
+    }
     if (!isOnline()) {
       setStatus(STATUS.OFFLINE);
       return { ok: true, queued: true, offline: true, pending: feedQueue.length };
@@ -311,6 +323,7 @@ export function createSyncEngine({
     pushingFeeds = null;
     inFlight = null; queued = false; conflict = null;
     settleToken += 1; settling = false; settlePromise = null;
+    cacheFailed = false;
     session = nextSession && nextSession.user && nextSession.user.id ? nextSession : null;
 
     if (!session) {
@@ -393,8 +406,8 @@ export function createSyncEngine({
       lastGrowthAt = pointer?.lastGrowthAt || null;
       baseCanonical = null;                 // 基线未知 → 下次联网必须重新对账
       if (uid && aquariumId) {
-        store.writeCurrent(uid, { aquariumId, revision: baseRevision, lastGrowthAt });
-        store.writePending(uid, aquariumId, fallback, baseRevision);
+        cacheFailed = !store.writePending(uid, aquariumId, fallback, baseRevision) ||
+          !store.writeCurrent(uid, { aquariumId, revision: baseRevision, lastGrowthAt });
       }
       loadFeeds();
       setStatus(isOnline() ? STATUS.ERROR : STATUS.OFFLINE, result.message || '');
@@ -559,7 +572,7 @@ export function createSyncEngine({
     const base = conflict?.baseRevision ?? baseRevision;
     conflict = { reason, cloudState, cloudRevision, localState: validate(localState), baseRevision: base, message };
     const uid = userId();
-    if (uid && aquariumId) store.writePending(uid, aquariumId, localState, base);
+    if (uid && aquariumId) cacheFailed = !store.writePending(uid, aquariumId, localState, base);
     // 冲突期间水面上显示「本机那一份」：用户最后看到的就是它，
     // 采用云端是用户显式选择之后才会发生的事（否则就成了先斩后奏的静默覆盖）。
     setState(validate(localState));
@@ -859,6 +872,7 @@ export function createSyncEngine({
     get status() { return status; },
     get snapshot() { return snapshot(); },
     get isCloud() { return mode === 'cloud'; },
+    get canEdit() { return mode === 'guest' || Boolean(aquariumId); },
     get isDirty() { return isDirty(); },
     get baseRevision() { return baseRevision; },
     get generation() { return generation; },

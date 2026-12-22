@@ -2,6 +2,9 @@ const VALID_POLICIES = new Set(['auto', 'low', 'high']);
 const IDLE_FPS = 30;
 const ACTIVE_FPS = 60;
 const ACTIVE_GRACE_MS = 3000;
+// Keep the controller's own backoff below the 250 ms motion catch-up limit.
+// A one-off shader stall must not impose multi-second gaps on later frames.
+const MAX_IDLE_FRAME_INTERVAL_MS = 200;
 const SAMPLE_WINDOW_MS = 3000;
 const LEVEL_COOLDOWN_MS = 10000;
 
@@ -97,9 +100,14 @@ export function createRenderPolicy({ now = () => globalThis.performance?.now?.()
     const targetFps = currentTargetFps(ts);
     // When even 30 fps is beyond the device, don't keep a CPU/software rasterizer
     // saturated forever. Idle observation gets a work budget; interaction stays responsive.
-    const frameInterval = Math.max(1000 / targetFps,
-      qualityPolicy !== 'high' && targetFps === IDLE_FPS && Math.max(smoothedWorkMs,presentationLagMs) > 1000 / IDLE_FPS
-        ? Math.max(smoothedWorkMs,presentationLagMs) * 1.6 : 0);
+    const budget = Math.max(smoothedWorkMs, presentationLagMs);
+    let frameInterval = 1000 / targetFps;
+    if (targetFps === IDLE_FPS) {
+      if (budget > frameInterval) frameInterval = Math.min(MAX_IDLE_FRAME_INTERVAL_MS, budget * 1.6);
+      // At the lowest effects tier, allow a slow rasterizer to finish before
+      // queuing more work. Recovery and active input bypass this limit.
+      if (effectsLevel === 0 && budget > 28) frameInterval = Math.max(frameInterval, 100);
+    }
     if (ts - lastRenderedAt + 0.25 < frameInterval) return false;
     lastRenderedAt = ts;
     awaitingPresentation = true;

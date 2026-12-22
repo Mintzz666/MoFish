@@ -19,7 +19,11 @@ export function createSharingApi({url,anonKey,auth,fetchImpl=globalThis.fetch,ti
   for(let attempt=0;attempt<2;attempt++){
    try{
     const r=await fetchImpl(base+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:anonKey,Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(timeoutMs)});
-    if(r.status===401&&attempt===0){jwt=await token(true);if(jwt)continue;}
+    if(r.status===401&&attempt===0){
+     const refreshed=await auth.refresh();
+     if(refreshed.transient||refreshed.stale)return {ok:false,code:'network_error',error:'暂时连不上，请稍后重试。'};
+     jwt=refreshed.session?.access_token;if(jwt)continue;
+    }
     if(!r.ok)return {ok:false,code:r.status===401?'not_authenticated':r.status===403?'forbidden':r.status===404?'missing_backend':'network_error',error:r.status===404?'共享功能尚未安装，请稍后再试。':r.status===403?MESSAGES.forbidden:'暂时无法同步，改动已保存在本机。'};
     const raw=await r.json();
     if(table){const row=Array.isArray(raw)?raw[0]:raw;const result=interpretRpcRow(row);return {ok:result.kind==='ok',data:row,code:result.kind,error:MESSAGES[result.kind]||result.message};}

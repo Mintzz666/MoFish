@@ -26,8 +26,9 @@ export function describeGrowthJournal(fish) {
   };
 }
 
-export function renderGrowthJournal(doc, fish) {
+export function renderGrowthJournal(doc, fish, note = '') {
   const info = describeGrowthJournal(fish);
+  if (note) info.personality += ' · ' + note;
   for (const [id, text] of [['detail-personality', info.personality], ['detail-chapter', info.chapter]]) {
     const node = doc.getElementById(id);
     if (node && node.textContent !== text) node.textContent = text;

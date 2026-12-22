@@ -5,18 +5,27 @@ export function createCollaborationRouter({legacy,shared,store,onModeChange=()=>
   if(name==='setSession')return setSession;
   if(name==='generation')return epoch*1000000+current.generation;
   if(name==='isShared')return current===shared;
-  if(name==='canEdit')return current!==shared||shared.canEdit;
+  if(name==='openingPersonal')return Boolean(autoShared&&session&&current===legacy);
+  if(name==='canEdit')return current===shared?shared.canEdit:!session||(!autoShared&&legacy.canEdit!==false);
+  if(autoShared&&session&&current===legacy){
+   if(name==='snapshot')return {...legacy.snapshot,user:session.user,status:'error',mode:'cloud',message:'个人鱼缸还未打开，重试后再编辑。'};
+   if(name==='syncNow'||name==='handleOnline')return ()=>setSession(session);
+  }
   if(name==='role')return current===shared?shared.role:session?'owner':null;
   if(name==='session')return session;
   const value=current[name];return typeof value==='function'?value.bind(current):value;
  }});
- async function setSession(next){
-  const token=++epoch;switching=false;await shared.stop();if(token!==epoch)return {ok:false};
+ async function openPersonal(){
+  try { return await preparePersonal(); }
+  catch { return {ok:false,error:'暂时无法打开个人鱼缸。'}; }
+ }
+ async function setSession(next,options={}){
+  const token=++epoch;switching=false;const stopped=await shared.stop(options);if(stopped?.ok===false)return stopped;if(token!==epoch)return {ok:false};
   current=legacy;session=next;onModeChange();
   if(autoShared&&next&&preparePersonal){
    await legacy.setSession(null);if(token!==epoch)return {ok:false};
-   const own=await preparePersonal();if(token!==epoch)return {ok:false};
-   if(!own.ok)return own;current=shared;onModeChange();return shared.start(session,own.data.aquarium_id);
+   const own=await openPersonal();if(token!==epoch)return {ok:false};
+   if(!own.ok){onModeChange();return own;}current=shared;onModeChange();return shared.start(session,own.data.aquarium_id);
   }
   const result=await legacy.setSession(next);if(token!==epoch)return {ok:false};
   return result;
@@ -31,7 +40,9 @@ export function createCollaborationRouter({legacy,shared,store,onModeChange=()=>
  async function openAquarium(id){
   const startedAt=epoch;const ready=await prepare();if(startedAt!==epoch)return {ok:false};if(!ready.ok)return ready;switching=true;const token=++epoch;
   try{
-   if(current===shared)await shared.stop();else await legacy.setSession(null);
+   if(current===shared){
+    const stopped=await shared.stop();if(stopped?.ok===false)return stopped;
+   }else await legacy.setSession(null);
    if(token!==epoch)return {ok:false};current=shared;onModeChange();
    const r=await shared.start(session,id);if(token!==epoch)return {ok:false};return r.ok?{ok:true}: {ok:false,error:'共享鱼缸暂时未能打开。'};
   }finally{if(token===epoch)switching=false;}
@@ -39,8 +50,8 @@ export function createCollaborationRouter({legacy,shared,store,onModeChange=()=>
  async function goPersonal({force=false}={}){
   if(!force){const ready=await prepare();if(!ready.ok)return ready;}
   const token=++epoch;switching=true;
-  try{await shared.stop();if(token!==epoch)return {ok:false};current=legacy;onModeChange();
-   if(autoShared&&session&&preparePersonal){const own=await preparePersonal();if(token!==epoch)return {ok:false};if(!own.ok)return own;current=shared;onModeChange();return await shared.start(session,own.data.aquarium_id);}
+  try{const stopped=await shared.stop();if(stopped?.ok===false)return stopped;if(token!==epoch)return {ok:false};current=legacy;onModeChange();
+   if(autoShared&&session&&preparePersonal){const own=await openPersonal();if(token!==epoch)return {ok:false};if(!own.ok){onModeChange();return own;}current=shared;onModeChange();return await shared.start(session,own.data.aquarium_id);}
    return await legacy.setSession(session);
   }
   finally{if(token===epoch)switching=false;}
