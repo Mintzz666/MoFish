@@ -18,11 +18,15 @@
 - 想换个布置时点「布景」，这时才出现添水草、放石头和调整工具。
 - 点「静静看」暂时收起界面；点退出或按 Esc 回到原处。
 - 喜欢这一刻，就点「留个影」看看预览，再保存图片或重拍。图片在本机生成，不由 MoFish 上传。
+- 鱼缸下方会说此刻发生了什么，旁边是灯和水声。想让灯随时间亮起和暗下，在「更多」里打开「灯光跟随时间」。
+- 按住 Ctrl/⌘ 滚动或双指捏合可以拉近；直接滚动是翻页面。
+- 想长久留住小鱼，看「更多 → 存档与恢复」。苹果设备请先登录或导出，再添加到主屏幕。
 
 ## 文档
 
 - [成长规则](docs/GROWTH-RULES.md)
 - [视觉与渲染设计](docs/VISUAL-DESIGN.md)
+- [V0.3 复查与优化记录](docs/V0.3-LIVING-AQUARIUM-REVIEW.md)
 - [阶段 B 实施记录](docs/POST-A-PROGRESS.md)
 - [阶段 B 验收记录](docs/POST-A-ACCEPTANCE.md)
 - [云端部署](docs/CLOUD-SETUP.md)、[协作流程](docs/HERMES-COLLABORATION.md)、[交接](docs/HANDOFF.md)

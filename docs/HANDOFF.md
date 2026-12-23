@@ -1,5 +1,32 @@
 # MoFish 交接
 
+## 2026-12-22　V0.3.0 全面复查与优化（待 Codex 复核，未合并、未发布）
+
+T3code3（Windows）在 `t3/feat/v0.3-living-aquarium` 上完成，基线是 `v0.3.0`（`7949baac1d025401124754cd1e947df7cca052f2`）。问题清单、前后实测、未测项目和复测清单见 [复查记录](V0.3-LIVING-AQUARIUM-REVIEW.md)，用户可见的变化见 [版本记录](../CHANGELOG.md)。
+
+**没有做的事**：没有合并 main、改版本号、打标签、部署或运行发版命令；没有碰 A/B/C 云端项目、数据库迁移、用户存档或任何凭据。存档仍是 v2。
+
+**提交按主题分开，方便逐个复核**（后面的提交依赖前面的，不建议单独回退中间某一个）：
+
+| 提交主题 | 内容 | 先看 |
+| --- | --- | --- |
+| `fix(pacing)` | 打开后只有 5 帧、画质误降；Windows 测试环境 | `web/render-policy.js` |
+| `feat(aquarium)` | 游动、鱼的画法、水光、造景、玻璃与镜头 | `web/aquarium/swim.js`、`underwater.js`、`web/fish-voxels.js` |
+| `feat(2d)` | 平面模式和卡片共用同一套鱼与游动 | `web/view2d.js`、`web/ui/fish-art.js` |
+| `fix(shared)` | 共养同步的六种卡死或丢改动 | `web/cloud/shared-sync.js`、`tests/shared-resilience.test.js` |
+| `feat(ui)` | 此刻、足迹、昼夜、手机布景、新缸布景 | `web/app.js`、`web/milestones.js`、`web/almanac.js` |
+| `feat(keep)` | 应用图标、存档保存期限说明、摆放中的造景不丢 | `web/durability.js`、`scripts/make-icons.mjs` |
+| `feat(view)`、`fix(ui)` | 竖屏近景、页面滚动、3D 中断后恢复 | `web/aquarium/scene.js`、`view3d.js` |
+| `fix(sharing)` | 「一起养鱼」面板跟随日夜主题 | `web/sharing.css` |
+
+**复核时请特别留意**：
+
+1. `shared-sync.js` 里哪些错误码算「服务端明确拒绝」（`REFUSED`），以及灯光自动对齐只改写没有送达过的操作。
+2. 上次可能已经送出的操作会标记为 `tried`，之后不合并、不改写，靠原编号去重。
+3. 鱼的画法变了，种子没变。请拿真实旧存档看一眼观感能否接受。
+4. 「一起养鱼」面板夜里改成跟随深色主题。11 月 5 日那轮有意让它保持暖纸色，这次改了这个取舍，请看一眼是否接受。
+5. 帧率数据来自 Windows 独立显卡，手机发热与续航没有测过。
+
 ## 2026-12-12　V0.3 本机体验升级与自主复测（未发布）
 
 从 `codex/v0.2-review-hardening` 的 `b0c4f51ebcc8` 干净工作区起步，本轮更改保留在工作区。详见 [V0.3 本机升级与验收记录](V0.3-ACCEPTANCE.md)。本机静态构建 `96b953f808ee6199`，另有可直接打开的 `.local/MoFish.html` 和 `.local/MoFish-升级手记.html`。核心变化包括整缸、近景与跟随，像素鱼与造景光影，定点投喂，添鱼预览和撤销，照片取景，保护存档及协作重连。测试浏览器统一采用独立临时目录和模拟钥匙串。
