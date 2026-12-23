@@ -71,7 +71,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function makeHarness({ syncNow = async () => {}, resolveConflict = async () => {}, requestPasswordReset = async () => ({ ok: true }), backups = [] } = {}) {
+function makeHarness({ syncNow = async () => {}, resolveConflict = async () => {}, requestPasswordReset = async () => ({ ok: true }), backups = [], forgetUser = () => 0 } = {}) {
   const doc = new FakeDocument();
   const snapshot = {
     user: { id: 'user-1', email: 'fish@example.test' },
@@ -107,7 +107,8 @@ function makeHarness({ syncNow = async () => {}, resolveConflict = async () => {
     readAuthFlow: () => null,
     clearAuthFlow() {},
     listBackups: () => backups,
-    forgetUser: () => 0
+    listKeysForUser: () => backups.map((entry) => `mofish.backup.user-1.tank-1.${entry.stamp}`),
+    forgetUser
   };
   const auth = { signOut: async () => ({ remoteOk: true }), requestPasswordReset };
   const ui = createAccountUI({
@@ -335,4 +336,25 @@ test('conflict choices are disabled while an asynchronous choice is running', as
   gate.resolve();
   await choice;
   assert.equal(keepLocal.disabled, false);
+});
+
+test('clearing this device asks first and names the backups and unsynced edits it would delete', (t) => {
+  const asked = [];
+  let removed = 0, answer = false;
+  const original = globalThis.confirm;
+  globalThis.confirm = (text) => { asked.push(text); return answer; };
+  t.after(() => { globalThis.confirm = original; });
+  const h = makeHarness({ backups: [{ key: 'b', stamp: 1, state: { version: 1, fish: [], plants: 0 } }], forgetUser: () => { removed += 1; return 4; } });
+  h.snapshot.dirty = true;
+  h.el('session-forget').click();
+  assert.equal(removed, 0, 'declining keeps everything');
+  assert.match(asked[0], /云端的鱼缸不受影响/);
+  assert.match(asked[0], /1 份备份也会一起删除/);
+  assert.match(asked[0], /没有同步到云端/);
+  answer = true;
+  h.snapshot.dirty = false;
+  h.el('session-forget').click();
+  assert.equal(removed, 1);
+  assert.doesNotMatch(asked[1], /没有同步到云端/);
+  assert.match(h.el('account-notice').textContent, /4 项缓存/);
 });

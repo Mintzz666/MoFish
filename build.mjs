@@ -68,7 +68,7 @@ if (process.env.MOFISH_TEST_BUILD_DIR) {
   await mkdir(outputDir, { recursive: true });
 }
 // 只复制真正需要发布的静态文件；JS 由 esbuild 打包（含 three 与认证 SDK），不再暴露源码模块。
-const STATIC_FILES = ['index.html', 'style.css', 'sharing.css', 'icon.svg', 'manifest.webmanifest', '_headers', 'sw.js', 'config.js', 'THIRD-PARTY-NOTICES.txt'];
+const STATIC_FILES = ['index.html', 'style.css', 'sharing.css', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'manifest.webmanifest', '_headers', 'sw.js', 'config.js', 'THIRD-PARTY-NOTICES.txt'];
 for (const file of STATIC_FILES) {
   await cp(`web/${file}`, outputFile(file));
 }

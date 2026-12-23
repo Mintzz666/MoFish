@@ -37,6 +37,7 @@ import { createView2D } from './view2d.js';
 import { createDecorHistory } from './decor-history.js';
 import { createGuestGrowthClock } from './guest-growth.js';
 import { isLampOff, sceneCaption } from './almanac.js';
+import { describeDurability, readDurability } from './durability.js';
 import { anniversaries, createFootprints, describeBond } from './milestones.js';
 import { createSharingApi } from './cloud/sharing-api.js';
 import { createSharedSyncEngine } from './cloud/shared-sync.js';
@@ -152,6 +153,7 @@ function placeFood(x,y){
 
 let selectedDecorId = null;
 let pendingDecorId = null;
+let pendingScope = null;             // 预览中的造景属于哪个鱼缸；换号、换缸后不能带过去
 let dragOrigin = null;
 function committedState() {
   if (pendingDecorId) return {...state, decor:state.decor.filter(d=>d.id!==pendingDecorId)};
@@ -179,7 +181,7 @@ function toast(text) {
   $('toast').textContent = text;
   $('toast').classList.add('visible');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('visible'), 3400);
+  toastTimer = setTimeout(() => $('toast').classList.remove('visible'), Math.min(8000, Math.max(3400, 1500 + text.length * 120))); // 长句子多留一会儿，读得完
 }
 
 // ------------------------------------------------------------------ 渲染器
@@ -427,7 +429,7 @@ const sharedEngine = createSharedSyncEngine({
   isOnline: () => navigator.onLine !== false,
   onStatus: snap => {
     if (!collaboration?.engine.isShared) return;
-    $('save-status').textContent = ({synced:'已同步到共享鱼缸',syncing:'正在与伙伴同步…',offline:'离线 · 改动已保留',conflict:'同一物件有不同改动',signed_out:'共享权限已变更',error:'同步暂未完成'})[snap.status] || '连接共享鱼缸中…';
+    $('save-status').textContent = ({synced:'已同步到共享鱼缸',syncing:'正在与伙伴同步…',offline:'离线 · 改动已保留',conflict:'同一物件有不同改动',signed_out:snap.role?'登录已过期 · 已存本机':'共享权限已变更',error:'同步暂未完成'})[snap.status] || '连接共享鱼缸中…';
     accountUI?.render(); refreshAll();
     if (snap.cacheFailed) showSaveProblem();
     if (snap.message && snap.message !== lastStatusMessage) { lastStatusMessage = snap.message; toast(snap.message); }
@@ -519,15 +521,35 @@ function noteAnniversary() {
   view?.celebrate?.(first.fish.id);
 }
 
+/** 养了两天以上、却只存在这个浏览器里：提醒一次怎样长久留住，之后不再打扰。 */
+async function noteKeepsake() {
+  if (document.hidden || readPrefs().keepsake || engine.isCloud || engine.session || location.protocol === 'file:') return;
+  if (!state.fish.some((fish) => ageDays(fish.born, Date.now()) >= 2) || (await readDurability()).safe) return;
+  writePrefs({ keepsake: true });
+  toast('想长久留住小鱼？「更多 → 存档与恢复」里有几种办法。');
+}
+
 // ------------------------------------------------------------------ 状态应用
 let persistedCanonical = canonicalState(state);
+
+/** 伙伴的更新到来时，手上还没放下的那件造景接着留在手上；真的没有位置了才取消。 */
+function carryPendingDecor(next) {
+  const held = state.decor.find((d) => d.id === pendingDecorId);
+  if (!held || pendingScope !== engine.generation || !canEditAquarium()) return null;
+  if (next.decor.length >= DECOR_MAX || next.decor.filter((d) => d.kind === held.kind).length >= KIND_META[held.kind].max) return null;
+  return { ...next, decor: [...next.decor, held] };
+}
 
 function applyState(next) {
   if (engine.isCloud || engine.isShared) guestStateActive = false;
   dragOrigin=null;
   if (pendingDecorId && !next.decor.some(item=>item.id===pendingDecorId)) {
-    undoStack.discardObject(pendingDecorId);pendingDecorId=null; selectedDecorId=null;
-    toast('鱼缸有新更新，尚未放下的造景已取消；可以重新摆放。');
+    const carried = carryPendingDecor(next);
+    if (carried) next = carried;
+    else {
+      undoStack.discardObject(pendingDecorId);pendingDecorId=null; selectedDecorId=null;
+      toast('鱼缸有了变化，还没放下的造景已取消；可以重新摆放。');
+    }
   }
   state = next;
   if(lens==='fish'&&!state.fish.some(f=>f.id===activeFishId))setLens('close');
@@ -657,6 +679,7 @@ function addDecorObject(kind) {
     undoStack.record(state,next,object.id);
     state = next;
     pendingDecorId = object.id;
+    pendingScope = engine.generation;
     selectedDecorId = object.id;
     applyState(next);
     view?.setMode?.('decor');
@@ -1486,7 +1509,14 @@ function refreshRescue(){
     list.append(line);
   }
 }
-$('storage-button').onclick=()=>{ $('more-settings').open=false;refreshRescue();$('storage-dialog').showModal(); };
+async function refreshDurability() {
+  const node = $('durable-status');
+  if (location.protocol === 'file:') { node.hidden = true; return; }
+  const cloud = Boolean(engine.isCloud);
+  node.textContent = describeDurability({ cloud, ...await readDurability({ request: !cloud }) });
+  node.hidden = false;
+}
+$('storage-button').onclick=()=>{ $('more-settings').open=false;refreshRescue();$('storage-dialog').showModal();refreshDurability(); };
 $('original-save').onclick=()=>{if(!engine.session&&store.guestOriginal!=null)exportSave(store.guestOriginal,'original');};
 $('open-latest').onclick=()=>{
   if(engine.session || !confirm('将打开另一页保存的鱼缸，本页未保存的改动会丢失。继续吗？'))return;
@@ -1615,6 +1645,7 @@ updateRendererChrome();
 requestAnimationFrame(() => startViews());
 
 setTimeout(noteAnniversary, 9000);
+setTimeout(noteKeepsake, 20000);
 if (loadWarning) showSaveProblem();
 else if (absent > 0.1) toast(`欢迎回来！离开的 ${Math.round(absent * 10) / 10} 小时里，小鱼又长大了一点。`);
 
@@ -1624,6 +1655,8 @@ setInterval(() => {
   // Cloud growth remains server-authoritative and uploads only real edits.
   if (!document.hidden && (!engine.isCloud || hasLocalChanges())) persistLocal();
   if (!document.hidden && lampAuto && $('aquarium').dataset.night !== String(lampOff())) { view?.setNight(lampOff()); refreshAll(); }
+  // 登录后的成长由云端结算。一直开着看的人半小时也对一次，不必离开再回来才看见小鱼长大。
+  if (!document.hidden && engine.isCloud && performance.now() - lastCloudCheck > 30 * 60000) requestForegroundSync('watching');
 }, 15000);
 
 document.addEventListener('visibilitychange', () => {
@@ -1666,11 +1699,13 @@ if ('ResizeObserver' in window) {
 
 // Coalesce visible/focus/online events from one foreground transition.
 let foregroundSyncTimer = null;
+let lastCloudCheck = performance.now();
 function requestForegroundSync(reason) {
   if (foregroundSyncTimer !== null) return;
   foregroundSyncTimer = setTimeout(() => {
     foregroundSyncTimer = null;
     if (navigator.onLine === false || document.hidden || (!engine.isCloud && !engine.openingPersonal)) return;
+    lastCloudCheck = performance.now();
     if (reason === 'online') engine.handleOnline();
     else engine.syncNow({reason:'foreground'}).catch(() => {});
   }, 200);

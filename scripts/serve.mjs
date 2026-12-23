@@ -14,6 +14,7 @@
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 function parseArgs(argv) {
   const args = { dir: 'dist', port: 5173, allowConnect: [], headers: true };
@@ -114,7 +115,8 @@ export async function startPreviewServer({ dir = 'dist', port = 5173, allowConne
   return { url: `http://${host}:${actual}`, port: actual, close: () => new Promise(r => server.close(r)), rules };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// 路径里有空格、中文，或在 Windows 上运行时，手工拼接的 file:// 永远对不上，命令会悄悄什么都不做。
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = parseArgs(process.argv.slice(2));
   const server = await startPreviewServer(args);
   const ruleInfo = server.rules.length ? `已应用 ${server.rules.length} 条 _headers 规则` : '无 _headers';

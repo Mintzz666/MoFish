@@ -58,6 +58,16 @@ test('versioned shell excludes Three.js, pairs hashed entry/styles, and validate
   for (const [name, hash] of Object.entries(m.hashes)) {
     assert.equal(createHash('sha256').update(readFileSync(path.join(dist, name))).digest('hex'), hash, name);
   }
+  // 安装到桌面或主屏幕要用的图标：清单和页面里提到的每一张都要真的发布，尺寸也要对得上。
+  const icons = JSON.parse(read('manifest.webmanifest')).icons;
+  const touchIcon = read('index.html').match(/rel="apple-touch-icon" href="([^"]+)"/)[1];
+  assert.ok(icons.some(icon => icon.purpose === 'maskable'), 'Android needs a maskable icon');
+  for (const icon of [...icons, { src: touchIcon, sizes: '180x180', type: 'image/png' }]) {
+    const bytes = readFileSync(path.join(dist, icon.src));
+    if (icon.type !== 'image/png') continue;
+    assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG', icon.src);
+    assert.equal(bytes.readUInt32BE(16) + 'x' + bytes.readUInt32BE(20), icon.sizes, icon.src);
+  }
   const sw = read('sw.js');
   assert.ok(sw.includes(m.buildId));
   assert.ok(!sw.includes('__MOFISH_ASSET_MANIFEST__'));

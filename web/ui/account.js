@@ -425,6 +425,13 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
   function doForget() {
     const snap = engine.snapshot;
     if (!snap.user) return;
+    const backups = store.listKeysForUser(snap.user.id).filter((key) => key.includes('.backup.')).length;
+    const warnings = [
+      '只清除这台设备上的缓存，云端的鱼缸不受影响。',
+      backups && `本机保留的 ${backups} 份备份也会一起删除，需要的话请先导出。`,
+      (snap.dirty || snap.pendingFeeds || snap.conflict) && '还有改动没有同步到云端，清除后可能找不回来。建议先取消，等同步完成。'
+    ].filter(Boolean);
+    if (!confirm(`${warnings.join('\n')}\n\n继续清除吗？`)) return;
     const removed = store.forgetUser(snap.user.id);
     setNotice(`已清除这个账号在本机的 ${removed} 项缓存（云端存档不受影响）。`, 'ok');
     render();
