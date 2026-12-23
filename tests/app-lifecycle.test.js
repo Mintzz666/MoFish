@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { initial, catchUp, canonicalState, updateDecor, validate } from '../web/model.js';
+import { initial, catchUp, canonicalState, updateDecor, validate, MAX_FISH } from '../web/model.js';
 import { DECOR_KINDS } from '../web/catalog.js';
 import { createGuestGrowthClock } from '../web/guest-growth.js';
 import { createLocalStore } from '../web/storage.js';
@@ -364,6 +364,38 @@ test('fish rename avoids redundant save on unchanged or blank input and respects
   ro.input.emit('change', {});
   assert.equal(roFish.name, roOriginal);
   assert.equal(ro.saved, 0);
+});
+
+test('an open species picker follows role and capacity changes without replacing its candidate', () => {
+  const state = initial(NOW), engine = { generation: 7 };
+  const adoption = { scope: engine.generation, fish: { id: 'candidate' } };
+  const nodes = { 'species-dialog': { open: true }, aquarium: { dataset: {} }, adopt: { disabled: false } };
+  let role = 'editor';
+  const context = vm.createContext({
+    state, engine, adoption, MAX_FISH, updateInProgress: false, collaborationEnabled: true,
+    collaboration: { context: () => ({ isShared: true, role }) },
+    sharedSignature: '', sharingUI: null, feedPoint: false, editMode: 'view',
+    $: id => (nodes[id] ??= {}), canEditAquarium: () => role === 'editor', refreshDecorAccess() {}
+  });
+  vm.runInContext(between('function refreshSharedAccess()', '// 未登录（游客）'), context);
+  const check = (disabled, label) => {
+    context.refreshSharedAccess();
+    assert.equal(nodes.adopt.disabled, disabled, role);
+    assert.equal(nodes.adopt.textContent, label);
+    assert.ok(nodes['species-dialog'].open);
+    assert.equal(context.adoption, adoption);
+  };
+
+  role = 'viewer';
+  check(true, '请它入缸');
+  role = 'editor';
+  check(false, '请它入缸');
+  state.fish.length = MAX_FISH;
+  check(true, '鱼缸住满了');
+  state.fish.length--;
+  check(false, '请它入缸');
+  engine.generation++;
+  check(true, '请它入缸');
 });
 
 test('decor undo button disabled state tracks history length, renderer mode, and edit access', () => {

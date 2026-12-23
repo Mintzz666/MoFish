@@ -623,6 +623,14 @@ function refreshSharedAccess() {
   if(importNote)importNote.textContent=ctx?.isShared ? '为保护伙伴的改动，云端协作存档不接受整缸导入。请先导出备份；需要查看旧存档时，退出账号后在游客模式导入。' : '导入会替换当前鱼缸，请先导出备份。旧版存档会自动升级，鱼的名字、成长和喂食记录都会保留。';
   if (readonly && editMode !== 'view') applyEditMode('view');
   refreshDecorAccess();
+  // 选鱼时伙伴也能改权限或占用最后一个位置。只更新确认按钮，别重抽眼前的鱼。
+  if ($('species-dialog').open) refreshAdoptionAccess();
+}
+
+function refreshAdoptionAccess() {
+  const full = state.fish.length >= MAX_FISH;
+  $('adopt').disabled = full || !canEditAquarium() || !adoption || adoption.scope !== engine.generation;
+  $('adopt').textContent = full ? '鱼缸住满了' : '请它入缸';
 }
 
 // 未登录（游客）时保留本机离线成长；已登录时成长由服务端按时间结算。
@@ -1385,7 +1393,7 @@ function openSpeciesPicker() {
 function previewFish(species){
   const fish=makeFish(state.fish.length,Date.now(),{species,taken:state.fish.map(f=>f.name)});
   adoption={fish,scope:engine.generation};
-  const info=describeFishType(species), full=state.fish.length>=MAX_FISH;
+  const info=describeFishType(species);
   for(const tile of $('species-options').children)tile.setAttribute('aria-pressed',String(tile.dataset.species===species));
   // 图里画它长大以后的样子：花色已经定了，刚来时会小一点、淡一点
   $('new-fish-art').innerHTML=renderFishArtwork({...fish,growth:1});
@@ -1393,8 +1401,7 @@ function previewFish(species){
   $('new-fish-kind').textContent=fishAppearance(fish).name;
   $('new-fish-note').textContent=`${info.note}。${temperament(fish).note}。`;
   $('new-fish-habit').textContent=`${info.shape}；${info.motion}`;
-  $('adopt').disabled=full||!canEditAquarium();
-  $('adopt').textContent=full?'鱼缸住满了':'请它入缸';
+  refreshAdoptionAccess();
 }
 $('species-random').onclick=()=>previewFish(adoption?.fish.species||FISH_TYPES[0].id);
 $('adopt').onclick=()=>{
