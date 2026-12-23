@@ -10,19 +10,22 @@ import { createFishMesh, disposeFish } from './fish.js';
 import { createDecorMesh, disposeDecor } from './decor.js';
 import { FISH_TYPE_BY_ID, DECOR_KINDS } from '../catalog.js';
 import { fishAppearance, decorAppearance, fishSizeFactor, stageOf, temperament } from '../model.js';
-import { advanceMotion, damp, mixHeading, smoothstep, stepHeading } from './motion.js';
+import { advanceMotion, damp } from './motion.js';
+import { createSwimmer, stepSwimmer, setMood, beckon, familiarity } from './swim.js';
 import { createRenderPolicy } from '../render-policy.js';
 
-const FISH_RADIUS = 0.22;
-const EAT_RADIUS = 0.12;
 const MAX_FOOD = 40;
 const TAU = Math.PI * 2;
+// 手指比小鱼粗得多：没有精确点中时，这个像素范围内最近的鱼也算点到。
+const PICK_RADIUS = { touch: 34, pen: 22, mouse: 14 };
 
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const worldFromNormalized = (x, z) => ({
   x: (x - 0.5) * TANK.width * 0.9,
   z: (z - 0.5) * TANK.depth * 0.82
 });
+// 住得越满，每条鱼的观感体型略收一点，十二条也游得开；不影响存档里的成长。
+const crowding = (count) => 1 - 0.15 * clamp((count - 4) / 8, 0, 1);
 
 export function createView3D({
   canvas,
@@ -59,6 +62,11 @@ export function createView3D({
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   const clock = { last: 0, time: 0 };
+  let swimmers = [];
+  let obstacles = [];
+  let ready = false;            // 着色器编译完成前不画，避免第一帧卡住整个页面
+  let preparing = null;
+  let pearlAt = 0;
   let selection = null;         // 选中的造景 id
   let selectionRing = null;
   let highlightedNode = null;
@@ -96,10 +104,8 @@ export function createView3D({
     const level = renderPolicy.effectsLevel;
     return {
       ...QUALITY[qualityKey],
-      pixelRatio: [1, 1.25, 2][level] ?? 2,
       shadows: level > 0,
-      caustics: level > 0,
-      motes: level === 0 ? 46 : 140
+      caustics: level > 0
     };
   }
 
@@ -122,8 +128,8 @@ export function createView3D({
   }
 
   function setFishCastShadow(agent, enabled) {
-    const body = agent.group.children.find((child) => child.isMesh);
-    if (body) body.castShadow = enabled;
+    for (const mesh of agent.group.children) if (mesh.isMesh) mesh.castShadow = enabled;
+    if (agent.group.children[0]) agent.group.children[0].receiveShadow = enabled;
   }
 
   function setQualityPolicy(policy) {
@@ -136,7 +142,8 @@ export function createView3D({
     if (Object.hasOwn(activity, 'visible')) requestedVisible = Boolean(activity.visible);
     renderPolicy.setActivity({
       visible: requestedVisible && !paused && !disposed,
-      ...(Object.hasOwn(activity, 'interacting') ? { interacting: activity.interacting } : {})
+      ...(Object.hasOwn(activity, 'interacting') ? { interacting: activity.interacting } : {}),
+      ...(Object.hasOwn(activity, 'watching') ? { watching: activity.watching } : {})
     });
     if (requestedVisible && !paused && !disposed) start();
     else stop();
@@ -155,30 +162,54 @@ export function createView3D({
     if (currentBackdrop) scene3d.setBackdrop(currentBackdrop);
     scene3d.resize(canvas.clientWidth || 800, canvas.clientHeight || 480);
 
-    const foodGeo = new THREE.IcosahedronGeometry(0.016, 0);
-    const foodMat = new THREE.MeshStandardMaterial({ color: '#e2c893', roughness: 0.8, emissive: '#7a6234', emissiveIntensity: 0.25 });
+    const foodGeo = new THREE.IcosahedronGeometry(0.017, 0);
+    const foodMat = new THREE.MeshStandardMaterial({ color: '#e8b56a', roughness: 0.8, emissive: '#8a5a22', emissiveIntensity: 0.35 });
     foodMesh = new THREE.InstancedMesh(foodGeo, foodMat, MAX_FOOD);
     foodMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     foodMesh.count = 0;
     foodMesh.frustumCulled = false;
     scene3d.tankGroup.add(foodMesh);
 
-    selectionRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.17, 0.2, 48),
-      new THREE.MeshBasicMaterial({ color: '#ffdc78', transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, depthTest: false, toneMapped: false })
-    );
-    selectionRing.rotation.x = -Math.PI / 2;
-    selectionRing.visible = false;
-    selectionRing.renderOrder = 11;
-    const rim = new THREE.Mesh(
-      new THREE.RingGeometry(0.158, 0.212, 48),
-      new THREE.MeshBasicMaterial({ color: '#36594e', side: THREE.DoubleSide, depthWrite: false, depthTest: false, toneMapped: false })
-    );
-    rim.renderOrder = 10;
-    selectionRing.add(rim);
+    selectionRing = createSelectionRing();
     scene3d.tankGroup.add(selectionRing);
 
     start();
+  }
+
+  /** 选中圈是一条贴着沙面起伏的细带，不随物件变大而变粗，也不会盖住鱼。 */
+  function createSelectionRing() {
+    const steps = 72;
+    const geometry = new THREE.BufferGeometry();
+    const index = [];
+    for (let i = 0; i < steps; i += 1) {
+      const a = i * 3, b = ((i + 1) % steps) * 3;
+      index.push(a, a + 1, b + 1, a, b + 1, b, a + 1, a + 2, b + 2, a + 1, b + 2, b + 1);
+    }
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(steps * 9), 3));
+    const alpha = new Float32Array(steps * 12).fill(1);
+    for (let i = 0; i < steps * 3; i += 1) alpha[i * 4 + 3] = i % 3 === 0 ? 0.95 : i % 3 === 1 ? 0.55 : 0; // 内缘清楚、外缘化开
+    geometry.setAttribute('color', new THREE.BufferAttribute(alpha, 4));
+    geometry.setIndex(index);
+    const ring = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: '#ffd873', vertexColors: true, transparent: true, side: THREE.DoubleSide, depthWrite: false, depthTest: false, toneMapped: false }));
+    ring.frustumCulled = false;
+    ring.renderOrder = 2;
+    ring.visible = false;
+    ring.userData.steps = steps;
+    return ring;
+  }
+
+  function layoutSelectionRing(x, z, radius) {
+    const { steps } = selectionRing.userData;
+    const position = selectionRing.geometry.getAttribute('position');
+    const halfX = TANK.width / 2 - 0.02, halfZ = TANK.depth / 2 - 0.02;
+    for (let i = 0; i < steps; i += 1) {
+      const angle = i / steps * TAU;
+      [0, 0.02, 0.075].forEach((extra, k) => {
+        const px = clamp(x + Math.cos(angle) * (radius + extra), -halfX, halfX), pz = clamp(z + Math.sin(angle) * (radius + extra), -halfZ, halfZ);
+        position.setXYZ(i * 3 + k, px, sandHeightAt(px, pz) + 0.014, pz);
+      });
+    }
+    position.needsUpdate = true;
   }
 
   function onContextLost(event) {
@@ -201,36 +232,31 @@ export function createView3D({
 
   function syncFish(fishList) {
     const seen = new Set();
+    const crowd = crowding(fishList.length);
     fishList.forEach((fish, index) => {
       seen.add(fish.id);
       const type = FISH_TYPE_BY_ID[fish.species] || FISH_TYPE_BY_ID.sunset;
+      const appearance = fishAppearance(fish);
+      const stageIndex = stageOf(fish.growth).index;
+      // Keep the smallest fry legible while preserving monotonic growth through adulthood.
+      // 高身的鱼（罗扇、月光银）按体高再收一点，成年后也不会顶满水层。
+      const size = type.body.len * appearance.lenScale * (.27 + 1.27 * fishSizeFactor(fish.growth)) * crowd * (1 - .16 * clamp((type.body.depth - .55) / .4, 0, 1));
       let agent = agents.get(fish.id);
       if (!agent) {
-        agent = createAgent(fish, type, index);
+        agent = createAgent(fish, type, appearance, stageIndex, size, index, fishList.length);
         agents.set(fish.id, agent);
         scene3d.tankGroup.add(agent.group);
-      }
-      const stage = stageOf(fish.growth);
-      const stageIndex = stage.index;
-      const needRebuild = agent.stageIndex !== stageIndex || agent.typeId !== type.id || agent.fish.look?.seed!==fish.look?.seed;
-      const appearance = fishAppearance(fish);
-      if (needRebuild) {
+      } else if (agent.stageIndex !== stageIndex || agent.typeId !== type.id || agent.fish.look?.seed !== fish.look?.seed) {
         rebuildAgentMesh(agent, fish, type, appearance, stageIndex);
       }
-      agent.traits=temperament(fish);
       agent.fish = fish;
-      agent.appearance = appearance;
-      // Keep the smallest fry legible while preserving monotonic growth through adulthood.
-      const scale = type.body.len * appearance.lenScale * (.25 + 1.38 * fishSizeFactor(fish.growth));
-      agent.group.scale.setScalar(scale);
-      agent.visualScale = scale;
-      agent.baseSpeed = type.motion.speed * (.66+.17*agent.traits.pace) * appearance.tempo;
-      agent.turnRate = type.motion.turn;
-      agent.wag = type.motion.wag;
-      agent.freq = type.motion.freq;
-      agent.depthBias = type.motion.depthBias;
-      agent.bob = type.motion.bob;
-      agent.tailPivot = agent.group.userData.tailPivot;
+      agent.targetSize = size;
+      const { swimmer } = agent;
+      swimmer.type = type;
+      swimmer.traits = temperament(fish);
+      swimmer.meals = fish.meals;
+      swimmer.baseSpeed = type.motion.speed * (.6 + .24 * swimmer.traits.pace) * appearance.tempo;
+      swimmer.tempo = appearance.tempo;
     });
     for (const [id, agent] of agents) {
       if (!seen.has(id)) {
@@ -239,46 +265,40 @@ export function createView3D({
         agents.delete(id);
       }
     }
+    swimmers = [...agents.values()].map((agent) => agent.swimmer);
   }
 
-  function createAgent(fish, type, index) {
-    const appearance = fishAppearance(fish);
-    const stageIndex = stageOf(fish.growth).index;
-    const group = createFishMesh(type, appearance, fish.growth, settings().fishSegments);
-    // 初始就铺开：沿缸宽均匀分布，深浅/高度按序错开，避免一开局挤成一团
-    const spread = TANK.width * 0.78;
-    const total = Math.max(1, state.fish.length);
-    const slot = total <= 1 ? 0.5 : index / (total - 1);
-    const y = 0.3 + type.motion.depthBias * (TANK.waterY - 0.8) + ((index % 3) - 1) * 0.16;
-    group.position.set(-spread / 2 + slot * spread + (Math.random() - 0.5) * 0.25, Math.max(0.28, y), (Math.random() - 0.5) * (TANK.depth * 0.62));
+  function createAgent(fish, type, appearance, stageIndex, size, index, total) {
+    const group = createFishMesh(type, appearance, fish.growth, settings().fishSegments, scene3d.waterBody ?? null);
+    group.rotation.order = 'YZX'; // 先侧倾，再俯仰，最后转向：抬头永远是朝自己的前方抬
     group.userData.fishId = fish.id;
-    const agent = {
-      id: fish.id, group, typeId: type.id, stageIndex, fish, appearance,
-      heading: Math.random() < 0.5 ? 0 : Math.PI, speed: 0, bend: 0,
-      y: group.position.y, phase: appearance.phase, index,
-      baseSpeed: 0.4, turnRate: 1.5, wag: 0.6, freq: 2, depthBias: 0.5, bob: 0.06,
-      wander: Math.random() * 100, bobPhase: Math.random() * TAU,
-      cruise: null, cruiseFrom: null, cruiseTo: null, cruiseAge: 0,
-      cruiseDuration: 7 + Math.random() * 3, cruiseBlendAge: 0, cruiseBlendDuration: 1.5,
-      playWeight: 0, glide: 0, nextGlideAt: 11 + Math.random() * 12, glideUntil: 0,
-      greetAt: -Infinity, visualScale: null,
-      tailPivot: group.userData.tailPivot
-    };
+    // 初始就铺开：沿缸宽均匀分布，深浅/高度按序错开，避免一开局挤成一团
+    const spread = TANK.width * 0.74;
+    const slot = total <= 1 ? 0.5 : index / (total - 1);
+    const x = -spread / 2 + slot * spread + (Math.random() - 0.5) * 0.25;
+    const z = ((index * 0.618) % 1 - 0.5) * TANK.depth * 0.6;
+    const y = sandHeightAt(x, z) + 0.4 + type.motion.depthBias * (TANK.waterY - 1.1) + ((index % 3) - 1) * 0.12;
+    const swimmer = createSwimmer({
+      id: fish.id, type, traits: temperament(fish), size, x, y, z,
+      yaw: (x > 0 ? Math.PI : 0) + (Math.random() - 0.5) * 0.5, phase: appearance.phase, meals: fish.meals
+    });
+    const agent = { id: fish.id, group, typeId: type.id, stageIndex, fish, swimmer, targetSize: size, visualScale: size };
     setFishCastShadow(agent, renderPolicy.effectsLevel > 0);
+    poseFish(agent);
     return agent;
   }
 
   function rebuildAgentMesh(agent, fish, type, appearance, stageIndex) {
     disposeFish(agent.group);
     // disposeFish 会清空 group 的子对象，但保留 group 本身与其变换。
-    const fresh = createFishMesh(type, appearance, fish.growth, settings().fishSegments);
+    const fresh = createFishMesh(type, appearance, fish.growth, settings().fishSegments, scene3d.waterBody ?? null);
     while (fresh.children.length) agent.group.add(fresh.children[0]);
     agent.group.userData = fresh.userData;
     agent.group.userData.fishId = fish.id;
     setFishCastShadow(agent, renderPolicy.effectsLevel > 0);
     agent.stageIndex = stageIndex;
     agent.typeId = type.id;
-    agent.tailPivot = fresh.userData.tailPivot;
+    poseFish(agent);
   }
 
   function syncDecor(decorList, { rebuild = false } = {}) {
@@ -309,11 +329,21 @@ export function createView3D({
       }
     }
     scene3d.shadeFootprints?.(decorNodes.values());
+    obstacles = [...decorNodes.values()].map(({ group, item }) => {
+      const box = group.userData.geometry.boundingBox, scale = group.scale.x;
+      const height = (box.max.y - box.min.y) * scale;
+      return {
+        id: item.id, kind: item.kind, type: item.type, solid: item.kind !== 'plant',
+        x: group.position.x + (box.max.x + box.min.x) / 2 * scale, z: group.position.z + (box.max.z + box.min.z) / 2 * scale,
+        radius: Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * 0.5 * scale * (item.kind === 'wood' ? 0.62 : 0.86),
+        top: group.position.y + box.min.y * scale + height, height
+      };
+    });
   }
 
   function createDecorNode(item, key) {
     const appearance = decorAppearance(item.kind, item.type, item.seed);
-    const group = createDecorMesh(appearance, { quality: settings().decorDetail });
+    const group = createDecorMesh(appearance, { quality: settings().decorDetail, water: scene3d.waterBody ?? null });
     group.userData.decorId = item.id;
     group.userData.appearance = appearance;
     const mesh = group.userData.mesh;
@@ -361,7 +391,7 @@ export function createView3D({
         node.selectionEmissive = material.emissive.clone();
         node.selectionIntensity = material.emissiveIntensity;
         material.emissive.set('#ffcf63');
-        material.emissiveIntensity = 0.65;
+        material.emissiveIntensity = 0.3;
       }
     }
     if (!node) {
@@ -372,8 +402,7 @@ export function createView3D({
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     const box = geometry.boundingBox;
     const radius = Math.hypot(Math.max(Math.abs(box.min.x), Math.abs(box.max.x)), Math.max(Math.abs(box.min.z), Math.abs(box.max.z))) * node.group.scale.x + 0.05;
-    selectionRing.scale.setScalar(Math.max(0.8, radius / 0.17));
-    selectionRing.position.set(node.group.position.x, sandHeightAt(node.group.position.x, node.group.position.z) + 0.08, node.group.position.z);
+    layoutSelectionRing(node.group.position.x, node.group.position.z, clamp(radius, 0.16, 0.95));
     selectionRing.visible = true;
   }
 
@@ -403,219 +432,99 @@ export function createView3D({
     for (let i = foods.length - 1; i >= 0; i -= 1) {
       const food = foods[i];
       food.age += dt;
-      food.y += food.vy * dt;
-      food.x += Math.sin(time * 0.7 + food.phase) * dt * 0.02;
-      if (food.y < 0.12 || food.age > 26) foods.splice(i, 1);
+      const floor = sandHeightAt(food.x, food.z) + 0.018;
+      if (food.y > floor) {
+        food.y = Math.max(floor, food.y + food.vy * dt);
+        food.x += Math.sin(time * 0.7 + food.phase) * dt * 0.02;
+      }
+      if (food.age > 30) foods.splice(i, 1); // 落到沙面的留给贴底的小鱼，过一会儿自己化开
     }
     if (foodMesh) {
       foodMesh.count = foods.length;
       foods.forEach((food, i) => {
         foodDummy.position.set(food.x, food.y, food.z);
+        foodDummy.rotation.set(food.phase, food.phase * 2 + time * 0.4, 0);
+        foodDummy.scale.setScalar(clamp((30 - food.age) / 4, 0, 1));
         foodDummy.updateMatrix();
         foodMesh.setMatrixAt(i, foodDummy.matrix);
       });
-      foodMesh.instanceMatrix.needsUpdate = true;
+      if (foods.length) foodMesh.instanceMatrix.needsUpdate = true;
     }
   }
 
   // ---------------------------------------------------------------- 游动
-  function updateFish(dt, time) {
-    const speedScale = (reduceMotion ? 0.78 : 1) * (1-.18*scene3d.night);
-    const list = [...agents.values()];
-    const playTargets = new Set();
-    if (playMode && mode === 'view' && playPointerActive && playPoint && list.length) {
-      list
-        .map((agent) => ({ agent, distance: (agent.group.position.x - playPoint.x) ** 2 + (agent.group.position.z - playPoint.z) ** 2 }))
+  const lure = { ids: new Set(), x: 0, y: 0, z: 0 };
+  const swimEnvironment = {
+    halfW: TANK.width / 2, halfD: TANK.depth / 2, waterY: TANK.waterY, floorAt: sandHeightAt,
+    foods, get obstacles() { return obstacles; }, get night() { return scene3d?.night || 0; },
+    calm: reduceMotion, lure: null, get viewerX() { return scene3d?.camera?.position?.x || 0; }
+  };
+
+  function updateFish(dt) {
+    lure.ids.clear();
+    if (playMode && mode === 'view' && playPointerActive && playPoint && swimmers.length) {
+      swimmers
+        .map((s) => ({ s, distance: Math.hypot(s.x - playPoint.x, s.y - playPoint.y, s.z - playPoint.z) - s.traits.curiosity * 1.2 }))
         .sort((a, b) => a.distance - b.distance)
-        .slice(0, 3)
-        .forEach(({ agent }) => playTargets.add(agent.id));
+        .slice(0, 4)
+        .forEach(({ s }) => lure.ids.add(s.id));
+      Object.assign(lure, { x: playPoint.x, y: playPoint.y, z: playPoint.z });
     }
-
-    for (const agent of list) {
-      const fish = agent.fish;
-      if (!fish) continue;
-      const type = FISH_TYPE_BY_ID[agent.typeId] || FISH_TYPE_BY_ID.sunset;
-      const pos = agent.group.position;
-      // Big fins and tails need room to turn without crossing glass or sand.
-      const extent = agent.visualScale;
-      const maxX = TANK.width / 2 - Math.max(.22, extent * .54);
-      const maxZ = TANK.depth / 2 - Math.max(.18, extent * .37);
-      const halfHeight = extent * type.body.depth * .58;
-      const minY = Math.max(.26, halfHeight + .09);
-      const maxY = TANK.waterY - Math.max(.2, halfHeight + .04);
-
-      // 漫游目标缓慢换向：持续数秒横穿水域，随后在旧航向上平滑接入新目标。
-      const reachedCruise = agent.cruiseTo && agent.cruiseBlendAge >= agent.cruiseBlendDuration && Math.hypot(agent.cruiseTo.x - pos.x, agent.cruiseTo.z - pos.z) < 0.38;
-      if (!agent.cruiseTo || agent.cruiseAge >= agent.cruiseDuration || reachedCruise) {
-        const side = pos.x >= 0 ? -1 : 1;
-        const from = agent.cruise ? { ...agent.cruise } : { x: pos.x, y: pos.y, z: pos.z };
-        const to = {
-          x: side * maxX * (0.62 + Math.random() * 0.27),
-          z: clamp(pos.z + (Math.random() - 0.5) * maxZ * 0.9, -maxZ * 0.82, maxZ * 0.82),
-          y: clamp(0.26 + agent.depthBias * (maxY - 0.4) + (Math.random() - 0.5) * 0.2, minY + 0.06, maxY - 0.06)
-        };
-        agent.cruiseFrom = from;
-        agent.cruiseTo = to;
-        agent.cruiseAge = 0;
-        agent.cruiseDuration = 7 + Math.random() * 3.5;
-        agent.cruiseBlendAge = 0;
-        agent.cruiseBlendDuration = 1.5 + Math.random() * 1.1;
-      }
-      agent.cruiseAge += dt;
-      agent.cruiseBlendAge += dt;
-      const cruiseBlend = smoothstep(agent.cruiseBlendAge / agent.cruiseBlendDuration);
-      agent.cruise = {
-        x: agent.cruiseFrom.x + (agent.cruiseTo.x - agent.cruiseFrom.x) * cruiseBlend,
-        y: agent.cruiseFrom.y + (agent.cruiseTo.y - agent.cruiseFrom.y) * cruiseBlend,
-        z: agent.cruiseFrom.z + (agent.cruiseTo.z - agent.cruiseFrom.z) * cruiseBlend
-      };
-
-      // 目标：水面食物优先，其次玩家逗鱼，再回到漫游航线。
-      let nearestFood = null;
-      let best = Infinity;
-      for (const food of foods) {
-        const d = (food.x - pos.x) ** 2 + (food.y - pos.y) ** 2 + (food.z - pos.z) ** 2;
-        if (d < best) { best = d; nearestFood = food; }
-      }
-      const target = best < 32 ? nearestFood : null;
-      let desired;
-      let targetSpeed = agent.baseSpeed;
-      if (target && best < 32) {   // 整缸范围内的食物都会被注意到（约 5.6 个世界单位）
-        const dist = Math.sqrt(best);
-        desired = Math.atan2(target.z - pos.z, target.x - pos.x);
-        targetSpeed = agent.baseSpeed * 1.9;
-        const eatRadius = EAT_RADIUS + agent.group.scale.x * 0.28;
-        if (dist < eatRadius) {
-          const idx = foods.indexOf(target);
-          if (idx >= 0) foods.splice(idx, 1);
-          onEat(fish.id, { x: target.x, y: target.y, z: target.z });
-        }
-      } else {
-        agent.wander += dt * (0.42 + (type.motion.speed || 0.4) * 0.2);
-        desired = Math.atan2(agent.cruise.z - pos.z, agent.cruise.x - pos.x);
-        targetSpeed = agent.baseSpeed * (0.85 + 0.22 * Math.sin(time * 0.23 + agent.phase));
-        agent.playWeight = damp(agent.playWeight, playTargets.has(agent.id) ? 1 : 0, 1.4+agent.traits.curiosity*2.2, dt);
-        if (agent.playWeight > 0.005 && playPoint) {
-          const dx = playPoint.x - pos.x;
-          const dz = playPoint.z - pos.z;
-          const distance = Math.hypot(dx, dz);
-          const influence = agent.playWeight * smoothstep(distance / 0.38);
-          desired = mixHeading(desired, Math.atan2(dz, dx), influence);
-          targetSpeed *= 0.35 + 0.65 * smoothstep(distance / 1.2);
-        }
-      }
-      if (target) {
-        agent.playWeight = damp(agent.playWeight, 0, 2.2, dt);
-        agent.glide = damp(agent.glide, 0, 3.2, dt);
-      } else {
-        // 偶尔滑行一小段，给持续游动留出自然的节奏；追食期间不降低赶食速度。
-        if (time >= agent.nextGlideAt) {
-          agent.glideUntil = time + 0.55 + Math.random() * 0.55;
-          agent.nextGlideAt = agent.glideUntil + 6 + agent.traits.pace*10 + Math.random() * 9;
-        }
-        agent.glide = damp(agent.glide, time < agent.glideUntil ? 1 : 0, 3.2, dt);
-        targetSpeed *= 1 - agent.glide * 0.72;
-      }
-
-      // 边界：越过安全区就把目标方向拉回缸内
-      const margin = 0.42;
-      if (pos.x > maxX - margin) desired += (1 - (maxX - pos.x) / margin) * 1.6;
-      if (pos.x < -maxX + margin) desired -= (1 - (pos.x + maxX) / margin) * 1.6;
-      if (pos.z > maxZ - margin) desired += (1 - (maxZ - pos.z) / margin) * 1.2;
-      if (pos.z < -maxZ + margin) desired -= (1 - (pos.z + maxZ) / margin) * 1.2;
-
-      // 避让大型造景（石头/沉木），水草允许穿过
-      for (const node of decorNodes.values()) {
-        const appearance = node.group.userData.appearance;
-        if (!appearance || appearance.kind === 'plant') continue;
-        const bounds=node.group.userData.geometry.boundingBox;
-        if(bounds && pos.y>node.group.position.y+bounds.max.y*node.group.scale.y+.14)continue;
-        const r = (appearance.params.size || 0.24) * node.group.scale.y * 1.9 + 0.18;
-        const dx = pos.x - node.group.position.x;
-        const dz = pos.z - node.group.position.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < r && dist > 0.0001) {
-          desired = Math.atan2(dz, dx);
-          targetSpeed *= 0.7;
-          break;
-        }
-      }
-
-      // 鱼与鱼之间保持一点距离，避免叠在一起
-      for (const other of list) {
-        if (other === agent) continue;
-        const dx = pos.x - other.group.position.x;
-        const dz = pos.z - other.group.position.z;
-        const dy = pos.y - other.group.position.y;
-        const dist = Math.hypot(dx, dz, dy);
-        const personalSpace = FISH_RADIUS + (other.group.scale.x + agent.group.scale.x) * 0.78;
-        if (!target && agent.playWeight<.1 && dist>personalSpace && dist<1.45 && Math.abs(dy)<.4) {
-          const weight=agent.traits.shoal*.19*(1-dist/1.45);
-          desired=mixHeading(desired,other.heading,weight);
-          targetSpeed+=(other.speed-targetSpeed)*weight;
-        }
-        if (dist < personalSpace && dist > 0.0001) {
-          desired = Math.atan2(dz, dx);
-          targetSpeed *= 0.85;
-        }
-        if (Math.abs(dy) < 0.06 && dist < 0.05) pos.y += (agent.id<other.id?-1:1)*dt*.11;
-      }
-
-      const previousHeading = agent.heading;
-      agent.heading = stepHeading(agent.heading, desired, agent.turnRate * (reduceMotion ? 0.88 : 1), dt);
-      const turn = Math.atan2(Math.sin(agent.heading - previousHeading), Math.cos(agent.heading - previousHeading));
-      agent.bend = damp(agent.bend, clamp(turn / Math.max(dt, 0.001) / 4, -1, 1), 4, dt);
-      agent.speed = damp(agent.speed, targetSpeed * speedScale, 1.6, dt);
-
-      pos.x += Math.cos(agent.heading) * agent.speed * dt;
-      pos.z += Math.sin(agent.heading) * agent.speed * dt;
-
-      // 垂直方向：偏好水层 + 轻微起伏；追食时朝食物高度靠拢
-      const preferredY = clamp(
-        (agent.cruise ? agent.cruise.y : 0.24 + agent.depthBias * (maxY - 0.24)) + Math.sin(time * 0.5 + agent.bobPhase) * agent.bob * (reduceMotion ? 0.72 : 1),
-        minY,
-        maxY
-      );
-      const wantY = target ? target.y : preferredY;
-      pos.y = damp(pos.y, wantY, 0.9, dt);
-
-      pos.x = clamp(pos.x, -maxX, maxX);
-      pos.z = clamp(pos.z, -maxZ, maxZ);
-      pos.y = clamp(pos.y, minY, maxY);
-      if (Math.abs(pos.x) >= maxX - 0.001) agent.heading = pos.x > 0 ? Math.PI : 0;
-      if (Math.abs(pos.z) >= maxZ - 0.001) agent.heading = pos.z > 0 ? -Math.PI / 2 : Math.PI / 2;
-
-      // 姿态：模型朝 +X，heading 是 XZ 平面角度 → 绕 Y 取反
-      agent.group.rotation.y = -agent.heading;
-      const greetElapsed = time - agent.greetAt;
-      const greetPulse = greetElapsed >= 0 && greetElapsed < 1.45 ? Math.sin(Math.PI * clamp(greetElapsed / 1.45, 0, 1)) : 0;
-      agent.group.rotation.z = clamp(-(wantY - pos.y) * 0.65 + greetPulse * 0.13, -0.1, 0.18);
-      agent.group.rotation.x = Math.sin(time * 0.4 + agent.phase) * 0.022 + agent.bend * 0.12;
-      const breath = Math.sin(time * 1.65 + agent.phase) * 0.006;
-      const visualScale = agent.visualScale || agent.group.scale.x;
-      agent.group.scale.set(visualScale * (1 + breath), visualScale * (1 - breath * 0.35), visualScale * (1 + breath));
-
-      // 体素鱼的尾巴是独立刚体：绕尾柄左右摆，速度越快摆得越勤、幅度越大
-      if (agent.tailPivot) {
-        const speedRatio = clamp(agent.speed / Math.max(0.12, agent.baseSpeed * 1.6), 0, 1.6);
-        const wag = agent.group.userData.wagAmp * (0.55 + 0.45 * speedRatio) * (reduceMotion ? 0.8 : 1);
-        const freq = agent.group.userData.wagFreq * (0.7 + 0.5 * speedRatio);
-        agent.tailPivot.rotation.y = Math.sin(time * freq + (agent.group.userData.wagPhase || 0)) * wag + agent.bend * 0.25 + Math.sin(time * 12 + agent.phase) * greetPulse * 0.2;
-      }
-      // 胸鳍小幅划水
-      const flap = Math.sin(time * (1.6 + agent.freq * 0.4) + agent.phase) * (0.45 + greetPulse * 0.1);
-      const ud = agent.group.userData;
-      if (ud.pectoralL) {
-        ud.pectoralL.rotation.y = -0.5 + flap * 0.5;
-        ud.pectoralR.rotation.y = Math.PI + 0.5 - flap * 0.5;
-      }
+    swimEnvironment.lure = lure.ids.size ? lure : null;
+    for (const swimmer of swimmers) {
+      const eaten = stepSwimmer(swimmer, swimmers, swimEnvironment, dt);
+      if (!eaten) continue;
+      const index = foods.indexOf(eaten);
+      if (index >= 0) foods.splice(index, 1);
+      const mouth = swimmer.size * 0.5;
+      scene3d.addBubbles?.(swimmer.x + Math.cos(swimmer.yaw) * mouth, swimmer.y + 0.04, swimmer.z + Math.sin(swimmer.yaw) * mouth, 2, 0.03);
+      onEat(swimmer.id, { x: eaten.x, y: eaten.y, z: eaten.z });
     }
+    for (const agent of agents.values()) {
+      agent.visualScale = damp(agent.visualScale, agent.targetSize, 1.2, dt); // 长大是慢慢变大，不会一下子跳一号
+      agent.swimmer.size = agent.visualScale;
+    }
+  }
+
+  /** 把一条鱼的姿态写进场景：位置与朝向给变换，摆动与弯曲给着色器。 */
+  function poseFish(agent) {
+    const { group, swimmer: a } = agent;
+    const gulp = a.clock - a.ateAt < 0.4 ? Math.sin((a.clock - a.ateAt) / 0.4 * Math.PI) * 0.045 : 0;
+    group.position.set(a.x, a.y, a.z);
+    group.rotation.set(a.roll, -a.yaw, a.pitch);
+    group.scale.set(agent.visualScale * (1 - gulp * 0.4), agent.visualScale * (1 + gulp), agent.visualScale * (1 + gulp));
+    const { uSwim, uFins, uEel } = group.userData.swim;
+    const { gait } = a;
+    uSwim.value.set(a.phase, gait.beat * a.beat * (reduceMotion ? 0.6 : 1) * 1.25, a.curl, gait.wave);
+    uFins.value.x = 0.03 * gait.flutter * (0.45 + 0.55 * a.beat);
+    uFins.value.y = a.pectoral;
+    uEel.value = gait.eel || 0;
+  }
+
+  /** 白天的水草会冒出一小串细泡；夜里不冒。 */
+  function pearl(time) {
+    if (reduceMotion || time < pearlAt || !scene3d.addBubbles) return;
+    pearlAt = time + 1.6 + Math.random() * 3.2;
+    const plants = obstacles.filter((o) => o.kind === 'plant');
+    if (!plants.length || scene3d.night > 0.5) return;
+    const plant = plants[Math.floor(Math.random() * plants.length)];
+    scene3d.addBubbles(plant.x + (Math.random() - 0.5) * plant.radius, plant.top - plant.height * (0.1 + Math.random() * 0.4), plant.z + (Math.random() - 0.5) * plant.radius, 1 + Math.floor(Math.random() * 3), 0.05);
   }
 
   // ---------------------------------------------------------------- 渲染循环
   function frame(ts) {
     if (disposed || paused) return;
     if (!scene3d) return;
+    // 数据到位后先让驱动把着色器编译完；期间页面照常响应。最多等 4 秒，之后直接画。
+    if (!ready) {
+      if (state && !preparing) {
+        flushSize();
+        preparing = Promise.resolve(scene3d.prepare?.()).catch(() => {}).then(() => { ready = true; });
+        setTimeout(() => { ready = true; }, 4000);
+      }
+      animationHandle = requestAnimationFrame(frame);
+      return;
+    }
     if (!renderPolicy.shouldRender(ts)) {
       animationHandle = requestAnimationFrame(frame);
       return;
@@ -627,13 +536,11 @@ export function createView3D({
     clock.time = t;
     applyEffectsLevel();
     flushSize();
-    advanceMotion(dt,t,(step,time) => { updateFood(step,time); updateFish(step,time); });
-    decorNodes.forEach((node) => {
-      const uniforms = node.group.userData.material?.userData?.uniforms;
-      if (uniforms) uniforms.uTime.value = t;
-    });
+    advanceMotion(dt,t,(step,time) => { updateFood(step,time); updateFish(step); });
+    for (const agent of agents.values()) poseFish(agent);
+    pearl(t);
     if (selectionRing && selectionRing.visible) {
-      selectionRing.material.opacity = reduceMotion ? 0.95 : 0.88 + Math.sin(t * 2.2) * 0.07;
+      selectionRing.material.opacity = reduceMotion ? 0.95 : 0.86 + Math.sin(t * 2.2) * 0.12;
     }
     scene3d.update(dt, t);
     renderPolicy.recordWork(now() - workStartedAt, ts);
@@ -683,20 +590,36 @@ export function createView3D({
   function greetFish(id, { ripple = true } = {}) {
     const agent = agents.get(id);
     if (!agent) return false;
-    agent.greetAt = clock.time;
-    if (ripple) scene3d?.addRipple?.(agent.group.position.x, agent.group.position.z, 0.26);
+    agent.swimmer.greetAt = agent.swimmer.clock;
+    if (ripple) scene3d?.addRipple?.(agent.swimmer.x, agent.swimmer.z, 0.3);
     return true;
   }
 
+  /** 轻触水面：近处的几条先打个招呼，好奇的会真的凑过来看看手指。 */
   function greetNearestFish(point) {
-    const nearest = [...agents.values()]
-      .map((agent) => ({
-        id: agent.id,
-        distance: (agent.group.position.x - point.x) ** 2 + (agent.group.position.z - point.z) ** 2
-      }))
-      .sort((a, b) => a.distance - b.distance)
+    const nearest = [...swimmers]
+      .sort((a, b) => Math.hypot(a.x - point.x, a.y - point.y, a.z - point.z) - Math.hypot(b.x - point.x, b.y - point.y, b.z - point.z))
       .slice(0, 3);
-    for (const { id } of nearest) greetFish(id, { ripple: false });
+    nearest.forEach((swimmer, i) => {
+      greetFish(swimmer.id, { ripple: false });
+      if (i === 0 || swimmer.traits.curiosity > 0.45) beckon(swimmer, point, 2 + swimmer.traits.curiosity * 1.6);
+    });
+  }
+
+  /** 你回来了：最熟的几条鱼陆续游到玻璃前看看你。 */
+  function welcome(limit = 3) {
+    if (!swimmers.length || scene3d?.night > 0.6) return 0;
+    const known = [...swimmers].sort((a, b) => familiarity(b.meals) + b.traits.curiosity * 0.4 - familiarity(a.meals) - a.traits.curiosity * 0.4).slice(0, limit);
+    known.forEach((swimmer) => setMood(swimmer, 'glance', swimmers, swimEnvironment));
+    return known.length;
+  }
+
+  /** 正在发生的事，供界面写一句「此刻」。只报告真实状态，不编故事。 */
+  function moments() {
+    return swimmers.map((s) => {
+      const spot = s.spotId ? obstacles.find((o) => o.id === s.spotId) : null;
+      return { id: s.id, mood: s.mood, settled: s.settled, buddyId: s.buddyId, spot: spot ? { kind: spot.kind, type: spot.type } : null, speed: s.speed, height: (s.y - sandHeightAt(s.x, s.z)) / TANK.waterY };
+    });
   }
 
   function getPointer(event) {
@@ -705,29 +628,50 @@ export function createView3D({
   }
 
   const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  function floorAt(px, py, rect) {
-    if (!scene3d) return null;
+  const middlePlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  function aimRay(px, py, rect) {
     pointer.set((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1);
     raycaster.setFromCamera(pointer, scene3d.camera);
-    return raycaster.ray.intersectPlane(floorPlane, new THREE.Vector3());
+    return raycaster.ray;
+  }
+  function floorAt(px, py, rect, height = 0) {
+    if (!scene3d) return null;
+    floorPlane.constant = -height;
+    return aimRay(px, py, rect).intersectPlane(floorPlane, new THREE.Vector3());
+  }
+  /** 屏幕上指着哪里，就是水里的哪里：取视线与鱼缸中间那层水的交点，而不是投到缸底。 */
+  function waterAt(px, py, rect) {
+    const point = aimRay(px, py, rect).intersectPlane(middlePlane, new THREE.Vector3());
+    if (!point) return null;
+    const x = clamp(point.x, -TANK.width / 2 + 0.24, TANK.width / 2 - 0.24);
+    return { x, y: clamp(point.y, sandHeightAt(x, 0) + 0.16, TANK.waterY - 0.2), z: 0 };
   }
 
   function updatePlayPointer(event, p = getPointer(event)) {
     if (!playMode || mode !== 'view' || !scene3d) return;
     if (event.pointerType === 'touch' && playTouchPointerId !== event.pointerId) return;
-    const point = floorAt(p.x, p.y, p);
+    const point = waterAt(p.x, p.y, p);
     if (!point) return;
-    const maxX = TANK.width / 2 - 0.22;
-    const maxZ = TANK.depth / 2 - 0.18;
-    playPoint = { x: clamp(point.x, -maxX, maxX), z: clamp(point.z, -maxZ, maxZ) };
+    playPoint = point;
     playPointerActive = true;
   }
 
-  function pickAt(px, py, rect) {
+  /** 屏幕距离最近、且在容差内的鱼；用来照顾手指和小鱼苗。 */
+  function fishNear(px, py, rect, radius) {
+    const at = new THREE.Vector3();
+    let best = null, score = Infinity;
+    for (const agent of agents.values()) {
+      at.copy(agent.group.position).project(scene3d.camera);
+      if (at.z > 1) continue;
+      const d = Math.hypot((at.x + 1) / 2 * rect.width - px, (1 - at.y) / 2 * rect.height - py);
+      if (d < radius && d < score) { score = d; best = agent.id; }
+    }
+    return best;
+  }
+
+  function pickAt(px, py, rect, pointerType = 'mouse') {
     if (!scene3d) return null;
-    pointer.x = (px / rect.width) * 2 - 1;
-    pointer.y = -(py / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointer, scene3d.camera);
+    aimRay(px, py, rect);
     const fishHits = raycaster.intersectObjects([...agents.values()].map((a) => a.group), true);
     const decorHits = raycaster.intersectObjects([...decorNodes.values()].map((n) => n.group), true);
     const fishHit = fishHits[0];
@@ -737,20 +681,17 @@ export function createView3D({
       while (obj && !obj.userData?.fishId) obj = obj.parent;
       if (obj) return { kind: 'fish', id: obj.userData.fishId };
     }
+    if (mode === 'view') {
+      const id = fishNear(px, py, rect, PICK_RADIUS[pointerType] ?? PICK_RADIUS.mouse);
+      if (id) return { kind: 'fish', id };
+    }
     if (decorHit) {
       let obj = decorHit.object;
       while (obj && !obj.userData?.decorId) obj = obj.parent;
       if (obj) return { kind: 'decor', id: obj.userData.decorId, point: decorHit.point };
     }
-    const floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    const point = new THREE.Vector3();
-    const hit = raycaster.ray.intersectPlane(floor, point);
-    if (hit) {
-      const x = point.x / (TANK.width * 0.9) + 0.5;
-      const z = point.z / (TANK.depth * 0.82) + 0.5;
-      return { kind: 'water', point, x: clamp(x, 0, 1), z: clamp(z, 0, 1) };
-    }
-    return { kind: 'none' };
+    const point = waterAt(px, py, rect);
+    return point ? { kind: 'water', point } : { kind: 'none' };
   }
 
   function bindPointer() {
@@ -773,9 +714,9 @@ export function createView3D({
         return;
       }
       const p = getPointer(event);
-      const hit = pickAt(p.x, p.y, p);
-      const floorStart = floorAt(p.x, p.y, p);
+      const hit = pickAt(p.x, p.y, p, event.pointerType);
       const decorNode = hit?.kind === 'decor' ? decorNodes.get(hit.id) : null;
+      const floorStart = decorNode ? floorAt(p.x, p.y, p, decorNode.group.position.y) : null;
       dragState = {
         pointerId: event.pointerId,
         startX: event.clientX, startY: event.clientY,
@@ -826,8 +767,8 @@ export function createView3D({
 
       if (mode === 'decor' && dragState.hit?.kind === 'decor' && dragState.dragging) {
         const rect = canvas.getBoundingClientRect();
-        const point = floorAt(event.clientX - rect.left, event.clientY - rect.top, rect);
         const node = decorNodes.get(dragState.hit.id);
+        const point = node ? floorAt(event.clientX - rect.left, event.clientY - rect.top, rect, node.group.position.y) : null;
         if (point && node) {
           const nx = clamp((point.x + dragState.anchor.x) / (TANK.width * 0.9) + 0.5, 0.03, 0.97);
           const nz = clamp((point.z + dragState.anchor.z) / (TANK.depth * 0.82) + 0.5, 0.03, 0.97);
@@ -1030,6 +971,8 @@ export function createView3D({
     renderPolicy.setActivity({ visible: false });
     if (scene3d) scene3d.dispose();
     scene3d = null;
+    swimmers = [];
+    obstacles = [];
     agents.clear();
     decorNodes.clear();
     foods.length = 0;
@@ -1041,7 +984,7 @@ export function createView3D({
   canvas.addEventListener('webglcontextlost', onContextLost, { signal: listenerController.signal });
 
   return {
-    setState, setMode, setPlayMode, greetFish, setNight, setBackdrop, feedRandom, resize, pause, resume, dispose,
+    setState, setMode, setPlayMode, greetFish, welcome, setNight, setBackdrop, feedRandom, resize, pause, resume, dispose,
     captureFrame, resetCamera, frameView, feedAt,
     get cameraInfo() { return getCameraInfo(); },
     setQualityPolicy, setActivity, notifyInteraction,
@@ -1052,8 +995,9 @@ export function createView3D({
     get performanceInfo() { return renderPolicy.performanceInfo; },
     get playMode() { return playMode; },
     get motionInfo() {
-      return {foodCount: foods.length, lureActive: playPointerActive, fish: [...agents.values()].map(a => ({id:a.id,x:a.group.position.x,y:a.group.position.y,z:a.group.position.z,speed:a.speed,heading:a.heading,greeting:clock.time-a.greetAt<1.8}))};
+      return {foodCount: foods.length, lureActive: playPointerActive, fish: swimmers.map(a => ({id:a.id,x:a.x,y:a.y,z:a.z,speed:a.speed,heading:a.yaw,pitch:a.pitch,mood:a.mood,greeting:a.clock-a.greetAt<1.8}))};
     },
+    get moments() { return moments(); },
     get hasSelection() { return Boolean(selection); },
     get selectionFeedback() {
       const group = highlightedNode?.group;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createGlassTank, GLASS_THICKNESS, SUBSTRATE_DEPTH } from '../web/aquarium/glass.js';
-import { TANK, tankFitScale } from '../web/aquarium/scene.js';
+import { TANK, DEFAULT_VIEW, tankFitScale, pixelRatioFor } from '../web/aquarium/scene.js';
 
 test('glass encloses the original interior on five sides and leaves the top open in both qualities', () => {
   for (const quality of ['high', 'low']) {
@@ -66,17 +66,32 @@ test('night transition dims glass reflections without changing tank geometry or 
   assert.equal(pane.envMapIntensity, dayIntensity);
 });
 
-test('the default camera fits every outer glass corner on portrait and desktop screens', () => {
-  for (const aspect of [0.6, 0.85, 1.05, 1.8, 2.3]) {
-    const camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 80);
-    const distance = 5.1 * tankFitScale(aspect);
-    camera.position.set(0, 0.98 + Math.sin(0.32) * distance, Math.cos(0.32) * distance + 0.15);
-    camera.lookAt(0, 0.98, 0);
+test('the default camera fits every outer glass corner and wastes little of the frame', () => {
+  for (const aspect of [0.46, 0.6, 0.85, 1.05, 1.5, 1.8, 2.3, 2.6]) {
+    const { fov, pitch, targetY, offsetZ } = DEFAULT_VIEW;
+    const camera = new THREE.PerspectiveCamera(fov, aspect, 0.1, 80);
+    const distance = DEFAULT_VIEW.distance * tankFitScale(aspect);
+    camera.position.set(0, targetY + Math.sin(pitch) * distance, Math.cos(pitch) * distance + offsetZ);
+    camera.lookAt(0, targetY, 0);
     camera.updateMatrixWorld();
+    let reach = 0;
     for (const x of [-1, 1]) for (const z of [-1, 1]) for (const y of [-SUBSTRATE_DEPTH - GLASS_THICKNESS, TANK.height]) {
       const corner = new THREE.Vector3(x * (TANK.width / 2 + GLASS_THICKNESS), y,
         z * (TANK.depth / 2 + GLASS_THICKNESS)).project(camera);
       assert.ok(Math.abs(corner.x) < 1 && Math.abs(corner.y) < 1, `glass corner clipped at aspect ${aspect}`);
+      reach = Math.max(reach, Math.abs(corner.x), Math.abs(corner.y));
     }
+    assert.ok(reach > 0.88, `the tank should fill the frame at aspect ${aspect}, reached ${reach.toFixed(2)}`);
   }
+});
+
+test('resolution follows a pixel budget: crisp on a phone, bounded on a large screen', () => {
+  assert.equal(pixelRatioFor(1, 364, 243, 3), 2, 'a small phone tank is no longer drawn at 1.25x and stretched');
+  assert.equal(pixelRatioFor(1, 900, 500, 1), 1, 'never above what the display can show');
+  for (const level of [0, 1, 2]) for (const [w, h, dpr] of [[390, 844, 3], [1358, 565, 2], [1920, 1080, 2], [2560, 1440, 2]]) {
+    const ratio = pixelRatioFor(level, w, h, dpr);
+    assert.ok(ratio >= 1 && ratio <= 2);
+    if (ratio > 1) assert.ok(w * h * ratio * ratio <= [0.7e6, 1.45e6, 4.2e6][level] * 1.001);
+  }
+  assert.ok(pixelRatioFor(0, 1358, 565, 2) < pixelRatioFor(1, 1358, 565, 2));
 });

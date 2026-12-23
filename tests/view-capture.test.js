@@ -6,7 +6,9 @@ import * as THREE from 'three';
 import { copyCanvasFrame } from '../web/capture-frame.js';
 import { createView2D } from '../web/view2d.js';
 import { createRenderPolicy } from '../web/render-policy.js';
-import { TANK, QUALITY, sandHeightAt } from '../web/aquarium/scene.js';
+import { TANK, QUALITY, DEFAULT_VIEW, sandHeightAt } from '../web/aquarium/scene.js';
+import * as swim from '../web/aquarium/swim.js';
+import { damp } from '../web/aquarium/motion.js';
 import { createFishMesh, disposeFish } from '../web/aquarium/fish.js';
 import { createDecorMesh, disposeDecor } from '../web/aquarium/decor.js';
 import * as model from '../web/model.js';
@@ -99,7 +101,7 @@ function sceneHarness(canvas) {
     assert.equal(s, scene); assert.equal(c, camera);
     events.push('render'); this.renders++; canvas.pixels = [this.renders, 23, 29];
   } };
-  const scope = vm.createContext({ canvas, renderer, scene, camera, cameraState, disposed: false,
+  const scope = vm.createContext({ canvas, renderer, scene, camera, cameraState, DEFAULT_VIEW, disposed: false,
     applyCamera() { events.push('reset'); },
     copyCanvasFrame(source) {
       events.push('copy');
@@ -130,7 +132,7 @@ function view3dHarness() {
   };
   const scope = vm.createContext({ THREE, TANK, QUALITY, sandHeightAt,
     createTankScene: () => facade, createFishMesh, disposeFish, createDecorMesh, disposeDecor,
-    FISH_TYPE_BY_ID, DECOR_KINDS, ...model, createRenderPolicy, AbortController,
+    FISH_TYPE_BY_ID, DECOR_KINDS, ...model, ...swim, damp, createRenderPolicy, AbortController,
     performance: { now: () => 100 },
     advanceMotion() { throw new Error('capture must not advance motion'); },
     requestAnimationFrame: callback => queue.request(callback), cancelAnimationFrame: id => queue.cancel(id)
@@ -274,7 +276,7 @@ test('actual 3D reset calls the real scene reset and marks interaction; cameraIn
   assert.equal(h.view.performanceInfo.targetFps, 30);
   const issued = h.queue.issued;
   h.view.resetCamera();
-  assert.deepEqual(plain(h.view.cameraInfo), { yaw: 0, pitch: 0.32, distance: 5.1, target: { x: 0, y: 1.1, z: 0 } });
+  assert.deepEqual(plain(h.view.cameraInfo), { yaw: DEFAULT_VIEW.yaw, pitch: DEFAULT_VIEW.pitch, distance: DEFAULT_VIEW.distance, target: { x: 0, y: 1.1, z: 0 } });
   assert.deepEqual(h.scene.events, ['reset']);
   assert.equal(h.view.performanceInfo.targetFps, 60, 'reset marks an actual interaction');
   assert.equal(h.queue.issued, issued);

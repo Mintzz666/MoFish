@@ -42,7 +42,6 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
     ? new THREE.MeshPhysicalMaterial({
       color: '#e5f7ed', roughness: 0.07, metalness: 0,
       transparent: true, opacity: 0.055, ior: 1.5,
-      clearcoat: 1, clearcoatRoughness: 0.05,
       // Keep the contents crisp: no extra offscreen transmission pass and no
       // second tone mapping of the fish through the front pane.
       envMap: reflection, envMapIntensity: 0.72,
@@ -59,6 +58,9 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
     transparent: true, opacity: 0.39, depthWrite: false,
     envMap: reflection, envMapIntensity: 0.58
   });
+  // The backdrop and substrate completely cover these broad faces. Skip their
+  // full-screen reflection shading; the visible cut edges stay as they were.
+  const covered = new THREE.MeshBasicMaterial({ visible: false });
   const seam = new THREE.MeshBasicMaterial({
     color: '#789d8e', transparent: true, opacity: 0.24, depthWrite: false
   });
@@ -87,14 +89,14 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
   }
   for (const [name, z] of [['front', d / 2 + t / 2], ['back', -d / 2 - t / 2]]) {
     panels.push(box(name, [w + 2 * t, h + soil, t], [0, (h - soil) / 2, z],
-      [cut, cut, cut, cut, pane, pane]));
+      name === 'back' ? [cut, cut, cut, cut, covered, covered] : [cut, cut, cut, cut, pane, pane]));
   }
   for (const [name, x] of [['left', -w / 2 - t / 2], ['right', w / 2 + t / 2]]) {
     panels.push(box(name, [t, h + soil, d], [x, (h - soil) / 2, 0],
       [pane, pane, cut, cut, cut, cut]));
   }
   panels.push(box('bottom', [w + 2 * t, t, d + 2 * t], [0, -soil - t / 2, 0],
-    [cut, cut, pane, pane, cut, cut]));
+    [cut, cut, covered, covered, cut, cut]));
 
   // Narrow silicone joins, polished rim highlights and the exposed substrate
   // make the tank readable without a heavy metal frame or an opaque front.

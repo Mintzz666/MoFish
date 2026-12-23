@@ -6,6 +6,8 @@
 //   * 低画质保持相同轮廓与尺寸边界，仅降低细分面数以减轻渲染负担；
 //   * 水草与沉木携带 aSway 顶点属性，随水流柔和摆动（根部始终固定在沙中）。
 import * as THREE from 'three';
+import { submerge } from './underwater.js';
+import { SAND_HEIGHT_GLSL } from './scene.js';
 
 export const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const TAU = Math.PI * 2;
@@ -525,32 +527,35 @@ export function buildPlantGeometry(appearance, quality = 'high') {
 
     case 'carpet':
     default: {
-      // 牛毛毡：柔密轻盈的鲜翠前景微风草甸
-      const tufts = Math.max(48, Math.round((params.needles || 60) * 1.0));
-      const bladeW = Math.max(0.02, (params.width || 0.013) * 1.9);
-      const radius = Math.max(0.24, spread * 0.9);
-      const segs = high ? 4 : 2;
-      const freshBase = baseCol.clone().offsetHSL(0, 0.08, 0.06);
-      const freshTip = hiCol.clone().offsetHSL(-0.02, 0.1, 0.08);
+      // 牛毛毡：一簇三四根从同一处长出，越靠边缘越矮越疏，像真的一片矮草坪
+      const tufts = Math.max(40, Math.round((params.needles || 60) * 0.95));
+      const bladeW = Math.max(0.017, (params.width || 0.013) * 1.5);
+      const radius = Math.max(0.22, spread * 0.84);
+      const segs = high ? 3 : 2;
+      const freshBase = baseCol.clone().offsetHSL(0, 0.05, 0.03);
+      const freshTip = hiCol.clone().offsetHSL(-0.02, 0.06, 0.06);
       for (let n = 0; n < tufts; n += 1) {
-        const ang = rnd() * TAU;
-        const r = Math.sqrt(rnd()) * radius;
-        const h = n === 0 ? H : H * (0.58 + rnd() * 0.42);
-        const bend = (0.045 + rnd() * 0.09) * (h / H);
-        const tone = 0.94 + rnd() * 0.18;
-        addBlade(builder, {
-          baseX: Math.cos(ang) * r,
-          baseZ: Math.sin(ang) * r * 0.78,
-          height: h,
-          width: bladeW,
-          angle: ang + (rnd() - 0.5) * 0.9,
-          bend,
-          segs,
-          hasMidrib: false,
-          rootColor: freshBase.clone().multiplyScalar(tone * 0.88),
-          tipColor: freshBase.clone().lerp(freshTip, 0.65).multiplyScalar(tone),
-          highlightColor: freshTip
-        });
+        const ang = n * 2.399963 + rnd() * 0.5;
+        const edge = Math.sqrt((n + 0.35) / tufts);
+        const r = edge * radius * (0.9 + rnd() * 0.18);
+        const rootX = Math.cos(ang) * r, rootZ = Math.sin(ang) * r * 0.78;
+        const tone = 0.9 + rnd() * 0.2;
+        for (let k = 0; k < 3; k += 1) {
+          const h = n === 0 && k === 0 ? H : H * (0.98 - edge * 0.36) * (0.66 + rnd() * 0.32);
+          addBlade(builder, {
+            baseX: rootX + (rnd() - 0.5) * 0.014,
+            baseZ: rootZ + (rnd() - 0.5) * 0.014,
+            height: h,
+            width: bladeW * (0.85 + rnd() * 0.3),
+            angle: ang + (k - 1) * 2.1 + (rnd() - 0.5) * 0.8,
+            bend: (0.03 + rnd() * 0.075) * (h / H),
+            segs,
+            hasMidrib: false,
+            rootColor: freshBase.clone().multiplyScalar(tone * 0.72),
+            tipColor: freshBase.clone().lerp(freshTip, 0.7).multiplyScalar(tone),
+            highlightColor: freshTip
+          });
+        }
       }
       break;
     }
@@ -567,12 +572,14 @@ export function buildRockGeometry(appearance, quality = 'high') {
   const rnd = mulberry32(appearance.seed);
   const builder = createDecorBuilder({ withSway: false });
 
-  const baseCol = new THREE.Color(color);
-  const darkCol = new THREE.Color(dark);
-  const hiCol = new THREE.Color(highlight);
+  const [gray, tone] = { ridged: [0.66, '#8d999c'], porous: [0.3, '#6d564b'], smooth: [0.55, '#a39a8a'], layered: [0.56, '#767f8a'], blocky: [0.28, '#c2a47c'] }[shape] || [0.4, '#8f8f88'];
+  const mineral = (hex) => new THREE.Color(hex).lerp(new THREE.Color(tone), gray);
+  const baseCol = mineral(color).multiplyScalar(1.12);
+  const darkCol = mineral(dark).multiplyScalar(0.7);
+  const hiCol = mineral(highlight).multiplyScalar(1.25);
   const size = Math.max(0.24, (params.size || 0.38) * 1.12);
   const heightRatio = params.height || 0.9;
-  const detail = high ? 3 : 2;
+  const detail = high ? 6 : 3;
 
   if (shape === 'ridged') {
     // 青龙石：ADA 细腻山峰主石 + 舒缓侧肩副石 + 克制淡灰石英细纹
@@ -871,60 +878,80 @@ export function buildWoodGeometry(appearance, quality = 'high') {
 
 // ------------------------------------------------------------------ 材质与组装
 
-function injectSway(material, uniforms) {
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>
-        uniform float uTime;
-        uniform float uPhase;
-        uniform float uSwayAmp;
-        uniform float uSwayFreq;
-        attribute float aSway;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        float mofishSwayT = uTime * uSwayFreq + uPhase;
-        float mofishSway = sin(mofishSwayT) * 0.65 + sin(mofishSwayT * 1.7 + 1.3) * 0.35;
-        transformed.x += mofishSway * aSway * aSway * uSwayAmp;
-        transformed.z += cos(mofishSwayT * 0.8) * aSway * aSway * uSwayAmp * 0.55;`);
-  };
-  material.customProgramCacheKey = () => 'mofish-decor-sway-v3';
-}
+// 水流是一道缓慢推过整缸的波：每株、每片叶子先后被带动，叶尖比叶基慢半拍，
+// 不再是整丛植物像一块板子同时左右摆。
+const SWAY_PARS = `
+  uniform float uWaterTime;
+  uniform float uPhase;
+  uniform float uSwayAmp;
+  uniform float uSwayFreq;
+  attribute float aSway;
+  ${SAND_HEIGHT_GLSL}`;
+const swayMain = (rooted) => `
+  {
+    vec3 mofishRoot = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    float t = uWaterTime * uSwayFreq + uPhase + mofishRoot.x * 0.8;
+    float phase = t + position.x * 2.1 + position.z * 1.5 - aSway * 0.9;
+    float gust = 0.72 + 0.28 * sin(uWaterTime * 0.13 + mofishRoot.x * 0.7);
+    float sway = (sin(phase) * 0.62 + sin(phase * 1.73 + 1.3) * 0.28 + sin(phase * 3.1 + position.y * 4.0) * 0.1) * gust;
+    float bend = aSway * aSway * uSwayAmp;
+    transformed.x += sway * bend;
+    transformed.z += cos(phase * 0.81 + 0.6) * bend * 0.55 * gust;
+    transformed.y -= sway * sway * bend * 0.3;
+    ${rooted ? `// 每片叶子都从它脚下的沙面长出来
+    vec3 at = (modelMatrix * vec4(transformed, 1.0)).xyz;
+    transformed.y += (mofishSand(at.xz) - mofishSand(mofishRoot.xz)) / max(0.001, length(modelMatrix[1].xyz));` : ''}
+  }`;
 
-export function makeDecorMaterial(appearance, { sway = false, quality = 'high' } = {}) {
+// 石纹与木纹：取同一张噪声贴图的两个方向叠加，不增加几何，也不新增贴图。
+const STONE = `
+  {
+    float a = texture2D(uWaterTex, vMofishLocal.xy * 1.15 + vMofishLocal.z * 0.63).g;
+    float b = texture2D(uWaterTex, vMofishLocal.zy * 3.4 - vMofishLocal.x * 0.91).g;
+    diffuseColor.rgb *= 0.62 + 0.42 * a + 0.36 * b;
+  }`;
+const BARK = `
+  {
+    float a = texture2D(uWaterTex, vec2(vMofishLocal.x + vMofishLocal.z, vMofishLocal.y) * vec2(1.6, 0.5)).g;
+    float b = texture2D(uWaterTex, vec2(vMofishLocal.x - vMofishLocal.z, vMofishLocal.y) * vec2(5.2, 1.3)).g;
+    diffuseColor.rgb *= 0.58 + 0.46 * a + 0.42 * b;
+  }`;
+
+export function makeDecorMaterial(appearance, { sway = false, water = null } = {}) {
   const isPlant = appearance.kind === 'plant';
   const isRock = appearance.kind === 'rock';
   const isSmoothRock = isRock && appearance.shape === 'smooth';
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: isSmoothRock ? 0.6 : isRock ? 0.9 : isPlant ? 0.72 : 0.86,
+    roughness: isSmoothRock ? 0.62 : isRock ? 0.9 : isPlant ? 0.66 : 0.86,
     metalness: 0.0,
     flatShading: isRock && !isSmoothRock,
     side: isPlant ? THREE.DoubleSide : THREE.FrontSide
   });
   mat.userData.uniforms = null;
-  if (sway) {
-    const uniforms = {
-      uTime: { value: 0 },
-      uPhase: { value: ((appearance.seed % 1000) / 1000) * TAU },
-      uSwayAmp: { value: isPlant ? 0.065 : 0.01 },
-      uSwayFreq: { value: isPlant ? 0.58 : 0.26 }
-    };
-    injectSway(mat, uniforms);
-    mat.userData.uniforms = uniforms;
-    mat.customProgramCacheKey = () => 'mofish-decor-sway-v3';
-  }
-  return mat;
+  const uniforms = sway ? {
+    uPhase: { value: ((appearance.seed % 1000) / 1000) * TAU },
+    uSwayAmp: { value: isPlant ? 0.095 : 0.008 },
+    uSwayFreq: { value: isPlant ? 0.62 : 0.26 },
+    uWaterTime: { value: 0 } // 浸入水中时由共用时钟接管
+  } : null;
+  mat.userData.uniforms = uniforms;
+  return submerge(mat, water, {
+    key: `${appearance.kind}${sway ? '-sway' : ''}`, uniforms,
+    vertexPars: sway ? SWAY_PARS : '', vertexMain: sway ? swayMain(isPlant) : '',
+    albedo: water ? (isRock ? STONE : isPlant ? '' : BARK) : '', leaf: isPlant ? 0.9 : 0
+  });
 }
 
 /** 创建造景网格。返回 THREE.Group：root 里含主网格。 */
-export function createDecorMesh(appearance, { quality = 'high' } = {}) {
+export function createDecorMesh(appearance, { quality = 'high', water = null } = {}) {
   let geometry;
   if (appearance.kind === 'plant') geometry = buildPlantGeometry(appearance, quality);
   else if (appearance.kind === 'rock') geometry = buildRockGeometry(appearance, quality);
   else geometry = buildWoodGeometry(appearance, quality);
 
-  const material = makeDecorMaterial(appearance, { sway: appearance.kind !== 'rock', quality });
+  const material = makeDecorMaterial(appearance, { sway: appearance.kind !== 'rock', water });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.castShadow = quality === 'high' && appearance.kind !== 'plant';
   mesh.receiveShadow = quality === 'high';
