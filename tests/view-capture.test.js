@@ -294,6 +294,38 @@ test('the wheel and the trackpad belong to the tank: zoom at the pointer, slide 
   h.view.dispose();
 });
 
+test('horizontal line and page wheel events travel the same distance in both views', (t) => {
+  installCanvasEnvironment(t, animationQueue());
+  const flat = recordingCanvas(), view = createView2D({ canvas: flat, quality: 'low' });
+  const solid = view3dHarness(), pans = [];
+  solid.facade.pan = (dx) => pans.push(dx);
+  const scroll = (canvas, deltaX, deltaY, deltaMode) => {
+    let prevented = false;
+    canvas.dispatch('wheel', { deltaX, deltaY, deltaMode, clientX: 160, clientY: 90, preventDefault() { prevented = true; } });
+    assert.ok(prevented);
+  };
+  const start = view.cameraInfo;
+  for (let i = 0; i < 6; i++) scroll(flat, 0, -140, 0);
+  const zoom = view.cameraInfo.zoom;
+  assert.ok(zoom > start.zoom, 'leave room to pan without hitting the glass');
+  let baseline;
+  for (const [delta, unit, pixels] of [[33, 0, 33], [1, 1, 33], [0.11, 2, 33]]) {
+    scroll(solid.canvas, delta, 0, unit);
+    assert.ok(Math.abs(pans.at(-1) + pixels / 320) < 1e-9);
+    const before = view.cameraInfo.x;
+    scroll(flat, delta, 0, unit);
+    const dx = view.cameraInfo.x - before;
+    assert.ok(dx > 0);
+    assert.equal(view.cameraInfo.zoom, zoom);
+    if (unit === 0) baseline = dx;
+    else assert.ok(Math.abs(dx - baseline) < 1e-9, `unit ${unit} moved ${dx}, expected ${baseline}`);
+    scroll(flat, -delta, 0, unit);
+    assert.ok(Math.abs(view.cameraInfo.x - before) < 1e-9);
+  }
+  solid.view.dispose();
+  view.dispose();
+});
+
 test('a Safari trackpad pinch zooms the tank instead of the page, and never doubles up with fingers on glass', (t) => {
   installCanvasEnvironment(t, animationQueue());
   for (const flat of [false, true]) {

@@ -654,9 +654,9 @@ export function createView2D({
   listen('wheel', (event) => {
     notifyInteraction();
     event.preventDefault();
-    const p = local(event), step = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 300 : 1);
-    if (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) rig.pan(-event.deltaX / Math.max(220, W), 0);
-    else rig.zoom(Math.exp(clamp(step * (event.ctrlKey ? 0.008 : 0.0011), -0.14, 0.14)), p.x / W, p.y / H);
+    const p = local(event), unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 300 : 1;
+    if (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) rig.pan(-event.deltaX * unit / Math.max(220, W), 0);
+    else rig.zoom(Math.exp(clamp(event.deltaY * unit * (event.ctrlKey ? 0.008 : 0.0011), -0.14, 0.14)), p.x / W, p.y / H);
   }, { passive: false });
   listenForPinch(canvas, { signal: listenerController.signal, busy: () => pointers.size > 0, onZoom: (...step) => { notifyInteraction(); rig.zoom(...step); } });
 
