@@ -519,13 +519,23 @@ async function assertResponsiveMoreMenu(page, width, height) {
   if (width === 390 && height === 844) await page.shot('v02-390-layout-final.png');
 }
 
+// 测量目标元素的最终布局。CPU 忙时，计时器可能先于首个动画帧触发。
+// 等浏览器完成该元素自身的有限动画，取消或停滞仍会让测试失败。
+async function finishLayoutMotion(page, selector) {
+  await page.evaluate(`(async () => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    const animations = target.getAnimations().filter(a => Number.isFinite(a.effect.getComputedTiming().endTime));
+    await Promise.all(animations.map(a => a.finished));
+  })()`);
+}
+
 async function assertResponsiveLayout(page, name, width, height, mobile, renderer, night, captureShot = true) {
   await page.setViewport(width, height, mobile);
   await setRenderer(page, renderer);
   await setNight(page, night);
   await openList(page);
   await page.click('.fish-card');
-  await sleep(520);
+  await finishLayoutMotion(page, '#panel');
   const phone = width < 700;
   const layout = await page.evaluate(`(()=>{
     const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,visible:e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'};};
@@ -541,7 +551,7 @@ async function assertResponsiveLayout(page, name, width, height, mobile, rendere
     : layout.panel.left >= 8 && layout.panel.right < layout.innerWidth * 0.5 && layout.panel.top >= layout.toolbar.bottom && layout.controls.visible && layout.panel.right <= layout.controls.left + 1 || layout.panel.bottom <= layout.controls.top, JSON.stringify(layout));
   check(`${name} 界面明暗跟着灯走`, layout.theme === (night ? 'dark' : 'light'), layout.theme);
   await page.click('#inspector-close');
-  await sleep(phone ? 480 : 360);
+  await finishLayoutMotion(page, '#panel');
   check(`${name} 资料可以收起`, await page.evaluate("window.__mofish.panel === null && document.getElementById('panel').getClientRects().length === 0"));
   const touchIds = phone ? ['panel-button-phone','mode-decor-phone','feed','play-mode','night','sound','take-photo','focus-view','more-button'] : ['panel-button','mode-decor','feed','aim-feed','play-mode','night','sound','take-photo','focus-view','more-button'];
   const targets = await page.evaluate(`(()=>{const out=${JSON.stringify(touchIds)}.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {id,l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,h:r.height};});
@@ -552,7 +562,7 @@ async function assertResponsiveLayout(page, name, width, height, mobile, rendere
     check(`${name} 常用操作至少 44px`, small.length === 0, small.join(' '));
   }
   await page.click('#more-button');
-  await sleep(200);
+  await finishLayoutMotion(page, '#more-settings > .menu');
   const settings = await page.evaluate("(()=>{const ids=['backdrop-button','storage-button','water-volume','lamp-auto','quality','toggle-2d','camera-reset'];return {open:document.getElementById('more-settings').open,items:ids.map(id=>{const r=document.getElementById(id).closest('.menu-item').getBoundingClientRect();return {id,w:r.width,h:r.height};})};})()");
   check(`${name} 更多菜单及设置项可达`, settings.open && settings.items.every(item => item.w > 0 && (!mobile || item.h >= 43.5)), JSON.stringify(settings));
   await page.click('#more-button');
