@@ -7,6 +7,7 @@
 //
 // 坐标：x 左右、y 向上、z 朝观众。yaw 是 XZ 平面朝向（0 = +x，π/2 = 朝观众）。
 import { angleDelta, clamp, smoothstep } from './motion.js';
+import { fishSizeFactor } from '../model.js';
 
 const TAU = Math.PI * 2;
 const ease = (rate, dt) => 1 - Math.exp(-rate * dt);
@@ -35,6 +36,21 @@ export function familiarity(meals) {
   return 1 - Math.exp(-n / 24);
 }
 
+/**
+ * 一条鱼现在多长、游多快、尾巴摆多勤。立体和平面画面共用同一套比例。
+ * 整个窗口就是鱼缸：成鱼身长多在缸宽的二十二分之一到十六分之一，鱼苗再小四成；高身的鱼再收一点，长大了也不会顶满水层。
+ * 小鱼苗游得慢、尾巴摆得勤：摆一次尾巴前进半个到一个身长，看起来是在「游」，不是在「滑」。
+ */
+export function physique(type, appearance, growth, { count = 1, pace = 0.5 } = {}) {
+  const grown = 0.16 + 0.33 * fishSizeFactor(growth), young = Math.sqrt(grown / 0.49);
+  const crowd = 1 - 0.15 * clamp((count - 4) / 8, 0, 1), slim = 1 - 0.16 * clamp((type.body.depth - 0.55) / 0.4, 0, 1);
+  return {
+    size: type.body.len * appearance.lenScale * grown * crowd * slim,
+    baseSpeed: type.motion.speed * (0.6 + 0.24 * pace) * appearance.tempo * 0.78 * young,
+    beatRate: 1.25 / young
+  };
+}
+
 export function createSwimmer({ id, type, traits, size, x, y, z, yaw, phase = 0, meals = 0 }, rnd = Math.random) {
   const gait = GAITS[type.id] || GAITS.sunset;
   return {
@@ -47,7 +63,7 @@ export function createSwimmer({ id, type, traits, size, x, y, z, yaw, phase = 0,
     goal: null, goalUntil: 0, buddyId: null, spotId: null, turnSign: 0,
     stroking: rnd() < 0.7, strokeUntil: rnd() * 2,
     clock: 0, greetAt: -Infinity, callUntil: -Infinity, call: null, ateAt: -Infinity, foodSeen: 0,
-    baseSpeed: 0.3
+    baseSpeed: 0.3, beatRate: 1
   };
 }
 
@@ -83,12 +99,19 @@ function clearOf(goal, a, env) {
   return goal;
 }
 
-/** 巡游航点：多走横向长线（侧面最好看），前后只做小幅变化。 */
+/** 竖屏、或者凑近看的时候，窗口里只有一段鱼缸。整缸都看得见时返回 null。 */
+function inSight(env) {
+  return env.stage && env.stage.half < env.halfW * 0.85 ? env.stage : null;
+}
+
+/** 巡游航点：多走横向长线（侧面最好看），前后只做小幅变化。只看得到一段鱼缸时，多半就在你眼前来回，偶尔才游出画面。 */
 function pickCourse(a, env, rnd) {
   const room = reach(a, env);
-  const side = a.x >= 0 ? -1 : 1;
   const span = env.halfW - a.size * 0.62;
-  const x = rnd() < 0.8 ? side * span * (0.4 + 0.52 * rnd()) : a.x + (rnd() - 0.5) * span;
+  const view = inSight(env), near = view && rnd() < 0.82;
+  const half = near ? Math.min(view.half, span) : span, middle = near ? clamp(view.x, half - span, span - half) : 0;
+  const side = a.x >= middle ? -1 : 1;
+  const x = rnd() < 0.8 ? middle + side * half * (0.4 + 0.52 * rnd()) : a.x + (rnd() - 0.5) * half;
   const depth = env.halfD - a.size * 0.28;
   const z = clamp(a.z * 0.3 + (rnd() - 0.5) * depth * 1.5, -depth * 0.82, depth * 0.82);
   const band = (room.high - room.low) * (a.gait.bottom ? 0.1 : 0.46);
@@ -98,8 +121,10 @@ function pickCourse(a, env, rnd) {
 }
 
 function pickSpot(a, env, rnd, filter) {
-  const choices = env.obstacles.filter(filter);
+  let choices = env.obstacles.filter(filter);
   if (!choices.length) return null;
+  const view = inSight(env), seen = view ? choices.filter((o) => Math.abs(o.x - view.x) < view.half) : [];
+  if (seen.length && rnd() < 0.8) choices = seen;
   choices.sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z));
   return choices[Math.floor(rnd() * Math.min(3, choices.length))];
 }
@@ -163,7 +188,8 @@ export function setMood(a, mood, swimmers, env, rnd = Math.random) {
     }
   } else if (mood === 'glance') {
     const span = env.halfW - a.size * 0.7;
-    const x = clamp((env.viewerX || 0) * 0.4 + (rnd() - 0.5) * 2.4, -span, span);
+    const view = inSight(env);
+    const x = clamp(view ? view.x + (rnd() - 0.5) * view.half * 1.5 : (env.viewerX || 0) * 0.4 + (rnd() - 0.5) * 2.4, -span, span);
     a.goal = { x, y: clamp(0.95 + rnd() * 0.55, room.low, room.high), z: env.halfD - a.size * 0.62 - 0.12 };
     a.face = { x: x + (rnd() < 0.5 ? -1 : 1) * 1.6, z: env.halfD + 3.4 };
     a.moodUntil = a.clock + 15;
@@ -172,6 +198,13 @@ export function setMood(a, mood, swimmers, env, rnd = Math.random) {
   a.mood = 'cruise';
   a.moodUntil = a.clock + 12 + rnd() * 15;
   pickCourse(a, env, rnd);
+}
+
+/** 逗鱼：离指尖最近、最好奇的几条会跟过来。没有指尖或没有鱼时返回 null。 */
+export function lureTo(swimmers, point, limit = 4) {
+  if (!point || !swimmers.length) return null;
+  const near = swimmers.map((s) => ({ s, far: Math.hypot(s.x - point.x, s.y - point.y, s.z - point.z) - s.traits.curiosity * 1.2 })).sort((a, b) => a.far - b.far);
+  return { ids: new Set(near.slice(0, limit).map(({ s }) => s.id)), x: point.x, y: point.y, z: point.z };
 }
 
 /** 有人回来了 / 轻触水面：叫一声，好奇的鱼会凑过来看看。 */
@@ -365,7 +398,7 @@ export function stepSwimmer(a, swimmers, env, dt, rnd = Math.random) {
   const hello = greet >= 0 && greet < 1.5 ? Math.sin(Math.PI * greet / 1.5) : 0;
   const power = (stroking ? 1 : 0.14) * (0.32 + 0.68 * Math.min(1.35, pace)) * (a.settled && !food ? 0.3 : 1);
   a.beat += (Math.max(a.settled ? 0.08 : 0.14, power, Math.abs(a.yawRate) / maxTurn * 0.55) + hello * 0.5 - a.beat) * ease(stroking ? 6 : 2.6, dt);
-  const hz = a.gait.hz * (0.5 + 0.7 * Math.min(1.9, pace)) * (1 + hello * 0.9);
+  const hz = a.gait.hz * a.beatRate * (0.5 + 0.7 * Math.min(1.9, pace)) * (1 + hello * 0.9);
   a.phase = (a.phase + TAU * hz * dt) % TAU;
   a.curl += (clamp(a.yawRate / Math.max(0.7, a.type.motion.turn), -1.25, 1.25) * a.gait.curl - a.curl) * ease(5, dt);
   a.roll += (clamp(a.yawRate * 0.11 * Math.min(1.2, pace), -0.2, 0.2) + hello * Math.sin(greet * 9) * 0.09 - a.roll) * ease(4, dt);

@@ -1,4 +1,4 @@
-// 鱼缸背板背景：内置 5 款轻量手绘背景 + 本机自定义图片（仅存本机浏览器，不上云）。
+// 水里的远景：5 款内置背景 + 本机自定义图片（仅存本机浏览器，不上云）。内置的都是大片柔光，不和小鱼抢。
 import { paintTankBackdrop } from './scene-palette.js';
 
 export const BACKDROP_KEY = 'mofish.backdrop';
@@ -101,69 +101,44 @@ export function drawCoverImage(ctx, image, width, height, { baseColor = '#dcece8
   return true;
 }
 
-function drawRidge(ctx, width, height, points, baseColor, fadeColor) {
-  ctx.beginPath();
-  ctx.moveTo(0, height);
-  ctx.lineTo(0, points[0][1] * height);
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const [x0, y0] = points[i];
-    const [x1, y1] = points[i + 1];
-    const mx = ((x0 + x1) * 0.5) * width;
-    const my = ((y0 + y1) * 0.5) * height;
-    ctx.quadraticCurveTo(x0 * width, y0 * height, mx, my);
-  }
-  const last = points[points.length - 1];
-  ctx.lineTo(last[0] * width, last[1] * height);
-  ctx.lineTo(width, height);
-  ctx.closePath();
-  const grad = ctx.createLinearGradient(0, height * 0.35, 0, height);
-  grad.addColorStop(0, baseColor);
-  grad.addColorStop(1, fadeColor);
-  ctx.fillStyle = grad;
-  ctx.fill();
-}
-
-function paintPresetDepth(ctx, width, height, presetId) {
-  const deep = presetId === 'deep';
-  const paper = presetId === 'paper';
-  const edgeColor = deep ? 'rgba(4,20,30,' : paper ? 'rgba(89,82,67,' : 'rgba(25,58,59,';
-  const edge = ctx.createLinearGradient(0, 0, width, 0);
-  edge.addColorStop(0, `${edgeColor}${deep ? 0.2 : paper ? 0.045 : 0.09})`);
-  edge.addColorStop(0.18, `${edgeColor}${deep ? 0.05 : paper ? 0.012 : 0.02})`);
-  edge.addColorStop(0.44, `${edgeColor}0)`);
-  edge.addColorStop(0.66, `${edgeColor}0)`);
-  edge.addColorStop(0.84, `${edgeColor}${deep ? 0.05 : paper ? 0.012 : 0.02})`);
-  edge.addColorStop(1, `${edgeColor}${deep ? 0.21 : paper ? 0.05 : 0.1})`);
-  ctx.fillStyle = edge;
+const wash = (ctx, width, height, gradient, stops) => {
+  for (const [at, color] of stops) gradient.addColorStop(at, color);
+  ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, width, height);
+};
 
-  const floor = ctx.createLinearGradient(0, height * 0.62, 0, height);
-  const floorTint = deep ? 'rgba(5,19,29,' : paper ? 'rgba(100,91,73,' : 'rgba(31,66,65,';
-  floor.addColorStop(0, `${floorTint}0)`);
-  floor.addColorStop(1, `${floorTint}${deep ? 0.18 : paper ? 0.075 : 0.095})`);
-  ctx.fillStyle = floor;
-  ctx.fillRect(0, 0, width, height);
-}
-
-function paintPaperFibers(ctx, width, height) {
-  ctx.save();
-  try {
-    ctx.lineCap = 'round';
-    for (let i = 0; i < 24; i += 1) {
-      const x = ((i * 0.61803398875) % 1) * width;
-      const y = ((i * 0.75487766625 + 0.13) % 1) * height;
-      const length = width * (0.018 + (i % 4) * 0.006);
-      ctx.strokeStyle = `rgba(111,101,82,${0.018 + (i % 3) * 0.006})`;
-      ctx.lineWidth = 0.45 + (i % 3) * 0.2;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.quadraticCurveTo(x + length * 0.48, y + ((i % 5) - 2) * 0.5,
-        x + length, y + ((i % 4) - 1.5) * 0.7);
-      ctx.stroke();
+/** 一道远山：山脊化开，山脚沉进雾里。叠几遍错开的浅色代替模糊滤镜。 */
+function drawRidge(ctx, width, height, points, rgb, alpha) {
+  const passes = 6;
+  for (let pass = 0; pass < passes; pass += 1) {
+    const drop = pass * height * 0.006;
+    ctx.beginPath();
+    ctx.moveTo(0, height);
+    ctx.lineTo(0, points[0][1] * height + drop);
+    for (let i = 0; i < points.length - 1; i += 1) {
+      const [x0, y0] = points[i], [x1, y1] = points[i + 1];
+      ctx.quadraticCurveTo(x0 * width, y0 * height + drop, (x0 + x1) / 2 * width, (y0 + y1) / 2 * height + drop);
     }
-  } finally {
-    ctx.restore();
+    const last = points[points.length - 1];
+    ctx.lineTo(last[0] * width, last[1] * height + drop);
+    ctx.lineTo(width, height);
+    ctx.closePath();
+    const top = Math.min(...points.map(([, y]) => y)) * height, fade = ctx.createLinearGradient(0, top, 0, top + height * 0.34);
+    fade.addColorStop(0, `rgba(${rgb},${(alpha / passes).toFixed(4)})`);
+    fade.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = fade;
+    ctx.fill();
   }
+}
+
+/** 两侧和水底略微收暗，中间留亮。各款背景都有，只是深浅不同。 */
+function paintPresetDepth(ctx, width, height, presetId) {
+  const [rgb, edge, floor] = { deep: ['4,20,32', 0.34, 0.3], paper: ['96,86,68', 0.12, 0.1], dawn: ['120,84,64', 0.1, 0.06] }[presetId] || ['48,84,84', 0.13, 0.08];
+  wash(ctx, width, height, ctx.createLinearGradient(0, 0, width, 0), [
+    [0, `rgba(${rgb},${edge})`], [0.28, `rgba(${rgb},${(edge * 0.18).toFixed(3)})`], [0.5, `rgba(${rgb},0)`],
+    [0.72, `rgba(${rgb},${(edge * 0.18).toFixed(3)})`], [1, `rgba(${rgb},${edge})`]
+  ]);
+  wash(ctx, width, height, ctx.createLinearGradient(0, height * 0.55, 0, height), [[0, `rgba(${rgb},0)`], [1, `rgba(${rgb},${floor})`]]);
 }
 
 export function paintPresetBackdrop(presetId, ctx, width, height) {
@@ -177,143 +152,23 @@ export function paintPresetBackdrop(presetId, ctx, width, height) {
   try {
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    if (presetId === 'mist') {
-      const sky = ctx.createLinearGradient(0, 0, 0, height);
-      sky.addColorStop(0, '#edf5f1');
-      sky.addColorStop(0.54, '#d6e9e3');
-      sky.addColorStop(1, '#bdd8d1');
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, width, height);
-
-      const sun = ctx.createRadialGradient(width * 0.24, height * 0.24, 0, width * 0.24, height * 0.24, width * 0.34);
-      sun.addColorStop(0, 'rgba(255,253,245,0.62)');
-      sun.addColorStop(0.6, 'rgba(255,253,245,0.16)');
-      sun.addColorStop(1, 'rgba(255,253,245,0)');
-      ctx.fillStyle = sun;
-      ctx.fillRect(0, 0, width, height);
-
-      drawRidge(ctx, width, height, [
-        [0, 0.58], [0.16, 0.44], [0.34, 0.53], [0.54, 0.38], [0.74, 0.49], [0.9, 0.41], [1, 0.48]
-      ], 'rgba(143,182,175,0.44)', 'rgba(186,216,210,0.06)');
-      drawRidge(ctx, width, height, [
-        [0, 0.68], [0.18, 0.56], [0.4, 0.64], [0.62, 0.51], [0.82, 0.6], [1, 0.54]
-      ], 'rgba(110,156,149,0.46)', 'rgba(176,209,202,0.12)');
-      drawRidge(ctx, width, height, [
-        [0, 0.78], [0.22, 0.69], [0.48, 0.75], [0.76, 0.67], [1, 0.74]
-      ], 'rgba(92,139,134,0.34)', 'rgba(164,199,192,0.16)');
-
-      const veil = ctx.createLinearGradient(0, height * 0.58, 0, height);
-      veil.addColorStop(0, 'rgba(235,246,242,0)');
-      veil.addColorStop(1, 'rgba(218,236,230,0.42)');
-      ctx.fillStyle = veil;
-      ctx.fillRect(0, height * 0.58, width, height * 0.42);
-    } else if (presetId === 'dawn') {
-      const wash = ctx.createLinearGradient(0, 0, 0, height);
-      wash.addColorStop(0, '#f7e9dc');
-      wash.addColorStop(0.38, '#efe8df');
-      wash.addColorStop(0.72, '#d1e4df');
-      wash.addColorStop(1, '#b0d1cb');
-      ctx.fillStyle = wash;
-      ctx.fillRect(0, 0, width, height);
-
-      const glow = ctx.createRadialGradient(width * 0.72, height * 0.22, 0, width * 0.72, height * 0.22, width * 0.48);
-      glow.addColorStop(0, 'rgba(255,244,220,0.72)');
-      glow.addColorStop(0.45, 'rgba(252,226,196,0.28)');
-      glow.addColorStop(1, 'rgba(252,226,196,0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, width, height);
-
-      const cloud = ctx.createRadialGradient(width * 0.3, height * 0.36, 0, width * 0.3, height * 0.36, width * 0.36);
-      cloud.addColorStop(0, 'rgba(255,250,242,0.36)');
-      cloud.addColorStop(1, 'rgba(255,250,242,0)');
-      ctx.fillStyle = cloud;
-      ctx.fillRect(0, 0, width, height);
-    } else if (presetId === 'deep') {
-      const sea = ctx.createLinearGradient(0, 0, 0, height);
-      sea.addColorStop(0, '#235a71');
-      sea.addColorStop(0.48, '#164054');
-      sea.addColorStop(1, '#0c2635');
-      ctx.fillStyle = sea;
-      ctx.fillRect(0, 0, width, height);
-
-      const crown = ctx.createRadialGradient(width * 0.46, 0, 0, width * 0.46, 0, width * 0.56);
-      crown.addColorStop(0, 'rgba(134,218,232,0.34)');
-      crown.addColorStop(0.55, 'rgba(84,174,196,0.12)');
-      crown.addColorStop(1, 'rgba(20,66,86,0)');
-      ctx.fillStyle = crown;
-      ctx.fillRect(0, 0, width, height);
-
-      // 柔和深海光束与微气泡散景
-      for (let i = 0; i < 3; i += 1) {
-        const rx = width * (0.24 + i * 0.26);
-        const beam = ctx.createLinearGradient(rx, 0, rx + width * 0.08, height * 0.88);
-        beam.addColorStop(0, 'rgba(176,236,244,0.14)');
-        beam.addColorStop(1, 'rgba(176,236,244,0)');
-        ctx.fillStyle = beam;
-        ctx.beginPath();
-        ctx.moveTo(rx - width * 0.05, 0);
-        ctx.lineTo(rx + width * 0.05, 0);
-        ctx.lineTo(rx + width * 0.14, height);
-        ctx.lineTo(rx - width * 0.01, height);
-        ctx.closePath();
-        ctx.fill();
-      }
-      const bokeh = [
-        [0.14, 0.34, 0.016, 0.12], [0.22, 0.62, 0.011, 0.1], [0.37, 0.28, 0.019, 0.1],
-        [0.58, 0.44, 0.014, 0.11], [0.74, 0.26, 0.021, 0.09], [0.85, 0.56, 0.013, 0.12],
-        [0.66, 0.72, 0.01, 0.08], [0.3, 0.74, 0.012, 0.08]
-      ];
-      for (const [bx, by, br, alpha] of bokeh) {
-        ctx.fillStyle = `rgba(188,238,246,${alpha})`;
-        ctx.beginPath();
-        ctx.arc(bx * width, by * height, br * width, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (presetId === 'paper') {
-      const sheet = ctx.createLinearGradient(0, 0, 0, height);
-      sheet.addColorStop(0, '#f7f4ec');
-      sheet.addColorStop(0.58, '#ede8dc');
-      sheet.addColorStop(1, '#dfd8c9');
-      ctx.fillStyle = sheet;
-      ctx.fillRect(0, 0, width, height);
-
-      const studio = ctx.createRadialGradient(width * 0.5, height * 0.34, 0, width * 0.5, height * 0.34, width * 0.56);
-      studio.addColorStop(0, 'rgba(255,253,248,0.68)');
-      studio.addColorStop(1, 'rgba(220,212,196,0)');
-      ctx.fillStyle = studio;
-      ctx.fillRect(0, 0, width, height);
-
-      // 淡墨水草/竹叶剪影，留在两侧留出中间主舞台
-      const stems = [
-        [0.08, 1.0, 0.12, 0.42, 0.14, 0.24],
-        [0.13, 1.0, 0.18, 0.54, 0.22, 0.36],
-        [0.88, 1.0, 0.85, 0.46, 0.82, 0.26],
-        [0.93, 1.0, 0.9, 0.58, 0.87, 0.4]
-      ];
-      ctx.strokeStyle = 'rgba(126,136,120,0.16)';
-      ctx.lineCap = 'round';
-      ctx.lineWidth = Math.max(1.4, width * 0.005);
-      for (const [x0, y0, cx, cy, x1, y1] of stems) {
-        ctx.beginPath();
-        ctx.moveTo(x0 * width, y0 * height);
-        ctx.quadraticCurveTo(cx * width, cy * height, x1 * width, y1 * height);
-        ctx.stroke();
-      }
-      const leaves = [
-        [0.12, 0.46, -0.7, 0.06], [0.14, 0.36, 0.55, 0.055], [0.19, 0.52, 0.72, 0.052],
-        [0.85, 0.48, 0.68, 0.06], [0.83, 0.36, -0.58, 0.054], [0.89, 0.56, -0.74, 0.05]
-      ];
-      ctx.fillStyle = 'rgba(130,142,126,0.14)';
-      for (const [lx, ly, angle, len] of leaves) {
-        ctx.save();
-        ctx.translate(lx * width, ly * height);
-        ctx.rotate(angle);
-        ctx.beginPath();
-        ctx.ellipse(len * width * 0.5, 0, len * width * 0.5, len * width * 0.14, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-      paintPaperFibers(ctx, width, height);
+    const vertical = () => ctx.createLinearGradient(0, 0, 0, height);
+    const glow = (x, y, r) => ctx.createRadialGradient(width * x, height * y, 0, width * x, height * y, width * r);
+    if (presetId === 'mist') { // 远山雾岚：三重淡青的山，一层比一层近
+      wash(ctx, width, height, vertical(), [[0, '#f5f9f6'], [0.5, '#e3eeea'], [1, '#c3d7d2']]);
+      wash(ctx, width, height, glow(0.3, 0.12, 0.5), [[0, 'rgba(255,255,250,0.8)'], [1, 'rgba(255,255,250,0)']]);
+      drawRidge(ctx, width, height, [[0, 0.5], [0.12, 0.43], [0.27, 0.5], [0.43, 0.36], [0.57, 0.46], [0.72, 0.4], [0.87, 0.48], [1, 0.42]], '132,170,166', 0.3);
+      drawRidge(ctx, width, height, [[0, 0.62], [0.18, 0.53], [0.36, 0.63], [0.55, 0.54], [0.74, 0.62], [0.9, 0.52], [1, 0.57]], '104,148,144', 0.34);
+      drawRidge(ctx, width, height, [[0, 0.74], [0.2, 0.69], [0.42, 0.77], [0.66, 0.7], [0.84, 0.76], [1, 0.71]], '84,128,126', 0.32);
+    } else if (presetId === 'dawn') { // 晨曦暖光：右上方一团刚亮起来的暖色，落到水底转凉
+      wash(ctx, width, height, vertical(), [[0, '#fff5ec'], [0.36, '#fbe6d6'], [0.7, '#e9d6cb'], [1, '#c9c8c6']]);
+      wash(ctx, width, height, glow(0.7, 0.1, 0.56), [[0, 'rgba(255,240,212,0.95)'], [0.5, 'rgba(255,220,186,0.36)'], [1, 'rgba(255,214,180,0)']]);
+    } else if (presetId === 'deep') { // 静谧深海：只有正上方透下一点光
+      wash(ctx, width, height, vertical(), [[0, '#3f8fa9'], [0.34, '#236480'], [0.7, '#143f57'], [1, '#0c2a3d']]);
+      wash(ctx, width, height, glow(0.48, -0.08, 0.62), [[0, 'rgba(150,222,234,0.6)'], [0.45, 'rgba(96,180,202,0.2)'], [1, 'rgba(40,110,136,0)']]);
+    } else if (presetId === 'paper') { // 素雅宣纸：一张迎着光的纸，什么都不画
+      wash(ctx, width, height, vertical(), [[0, '#fdfbf7'], [0.5, '#f4efe6'], [1, '#ddd5c7']]);
+      wash(ctx, width, height, glow(0.48, 0.2, 0.52), [[0, 'rgba(255,255,252,0.85)'], [1, 'rgba(255,252,244,0)']]);
     }
     paintPresetDepth(ctx, width, height, presetId);
   } finally {
@@ -342,12 +197,12 @@ function readFileAsDataUrl(file) {
 
 /**
  * 在浏览器本机读取、等比裁切并压缩用户选择的图片，不产生任何网络请求。
- * 输出比例贴近鱼缸背板（约 1.91:1），控制在适合本地保存的大小。
+ * 输出 2:1，铺满整个窗口的后墙仍然清楚，又控制在适合本地保存的大小。
  */
 export async function prepareCustomBackdrop(file, {
   doc = globalThis.document,
-  maxWidth = 1024,
-  maxHeight = 540,
+  maxWidth = 1280,
+  maxHeight = 640,
   maxBytes = MAX_CUSTOM_FILE_BYTES
 } = {}) {
   if (!file) throw new Error('请选择一张图片。');

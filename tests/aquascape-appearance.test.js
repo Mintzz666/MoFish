@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { PLANT_TYPES, ROCK_TYPES, WOOD_TYPES } from '../web/catalog.js';
 import { decorAppearance } from '../web/model.js';
 import { createDecorMesh, disposeDecor } from '../web/aquarium/decor.js';
-import { createGlassTank } from '../web/aquarium/glass.js';
-import { TANK } from '../web/aquarium/scene.js';
 
 test('all 13 aquascape pieces keep a planted base and a single asset-free natural finish', () => {
   const categories = [
@@ -36,24 +34,3 @@ test('all 13 aquascape pieces keep a planted base and a single asset-free natura
   }
 });
 
-test('glass keeps crisp contents and unchanged dimensions as its day/night reflection softens', () => {
-  const { group, panels, setNight } = createGlassTank(TANK);
-  const pane = panels.find(panel => panel.name === 'front').material[4];
-  const edge = panels.find(panel => panel.name === 'front').material[0];
-  const bounds = group.children.map(mesh => mesh.geometry.parameters);
-  const paneReflection = pane.envMapIntensity;
-  const edgeOpacity = edge.opacity;
-
-  assert.equal(pane.transmission, 0, 'contents stay crisp without another glass render pass');
-  assert.equal(pane.map, null, 'the pane uses the existing local reflection only');
-  assert.equal(pane.opacity, 0.055);
-  assert.equal(edge.opacity, 0.39);
-  assert.ok(panels.length === 5, 'the tank remains open at the top');
-
-  setNight(1);
-  assert.ok(pane.envMapIntensity < paneReflection);
-  assert.ok(edge.opacity > edgeOpacity * 0.8, 'night keeps the cut-glass edge visible');
-  assert.deepEqual(group.children.map(mesh => mesh.geometry.parameters), bounds);
-  setNight(0);
-  assert.equal(pane.envMapIntensity, paneReflection);
-});

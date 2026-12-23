@@ -9,15 +9,16 @@ import { TANK, QUALITY, createTankScene, sandHeightAt, feedingPoint } from './sc
 import { createFishMesh, disposeFish } from './fish.js';
 import { createDecorMesh, disposeDecor } from './decor.js';
 import { FISH_TYPE_BY_ID, DECOR_KINDS } from '../catalog.js';
-import { fishAppearance, decorAppearance, fishSizeFactor, stageOf, temperament } from '../model.js';
+import { fishAppearance, decorAppearance, hashSeed, stageOf, temperament } from '../model.js';
 import { advanceMotion, damp } from './motion.js';
-import { createSwimmer, stepSwimmer, setMood, beckon, familiarity } from './swim.js';
+import { createSwimmer, stepSwimmer, setMood, beckon, familiarity, lureTo, physique } from './swim.js';
 import { createRenderPolicy } from '../render-policy.js';
 
 const MAX_FOOD = 40;
 const TAU = Math.PI * 2;
-// 手指比小鱼粗得多：没有精确点中时，这个像素范围内最近的鱼也算点到。
-const PICK_RADIUS = { touch: 34, pen: 22, mouse: 14 };
+// 手指比小鱼粗得多：在鱼的外形之外再宽限这么多像素，也算点到它。
+const PICK_SLOP = { touch: 20, pen: 12, mouse: 6 };
+const HOLD_MS = 480; // 触屏长按多久算「右键」
 
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const worldFromNormalized = (x, z) => ({
@@ -25,7 +26,6 @@ const worldFromNormalized = (x, z) => ({
   z: (z - 0.5) * TANK.depth * 0.82
 });
 // 住得越满，每条鱼的观感体型略收一点，十二条也游得开；不影响存档里的成长。
-const crowding = (count) => 1 - 0.15 * clamp((count - 4) / 8, 0, 1);
 
 export function createView3D({
   canvas,
@@ -34,8 +34,9 @@ export function createView3D({
   backdrop = null,
   onEat = () => {},
   placeFood = () => false,
-  wheelZooms = () => true,
-  onWheelPassed = () => {},
+  air = () => 52,
+  onContext = () => {},
+  onTag = () => {}, onSurface = () => {},
   onPickFish = () => {},
   onPickDecor = () => {},
   onDecorMove = () => {},
@@ -59,7 +60,6 @@ export function createView3D({
   let state = null;
   const agents = new Map();
   const decorNodes = new Map();
-  const foodPool = [];
   const foods = [];
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -85,15 +85,14 @@ export function createView3D({
   let lastPinch = 0;
   let nightTarget = night;
   let currentBackdrop = backdrop;
-  let following=null, closeAnchor=null;
-  function frameView(mode,id) {
-    following=mode==='fish'&&agents.has(id)?id:null;
-    // Portrait crops most of the tank. Keep a resident in the loose shot
-    // without inheriting a previous tight follow or changing the saved orbit.
-    closeAnchor = mode==='close' && !reduceMotion ? [...agents.values()].sort((a,b)=>
-      Math.abs(a.group.position.x)-Math.abs(b.group.position.x))[0]?.id : null;
-    const subject=agents.get(following || closeAnchor);
-    scene3d?.setFraming(following?'fish':mode==='tank'?'tank':'close',subject?.group.position,subject?.visualScale);
+  let following = null;
+  let hovered = null, spotlit = null, spotUntil = 0, tagged = false, hoverAt = 0; // 名牌挂在哪条鱼头上
+  let lead = null, leadUntil = 0;                                                    // 竖屏时镜头悄悄跟着的那条
+  /** 取景：tank 是自己拖自己缩放的整窗，close 稍近一点并极慢地飘，fish 跟着一条鱼。 */
+  function frameView(next, id) {
+    following = next === 'fish' && agents.has(id) ? id : null;
+    const subject = agents.get(following);
+    scene3d?.setFraming(following ? 'fish' : next === 'close' ? 'close' : 'tank', subject?.group.position, subject?.visualScale);
     notifyInteraction();
   }
   let needsResize = true;
@@ -157,12 +156,12 @@ export function createView3D({
 
   // ---------------------------------------------------------------- 初始化
   function init() {
-    scene3d = createTankScene({ canvas, quality: qualityKey, reduceMotion, effectsLevel: renderPolicy.effectsLevel,
+    scene3d = createTankScene({ canvas, quality: qualityKey, reduceMotion, air: air(), onSurface, effectsLevel: renderPolicy.effectsLevel,
       powerPreference: initialQuality === 'high' ? 'high-performance' : 'low-power' });
     appliedEffectsLevel = renderPolicy.effectsLevel;
     scene3d.setNight(nightTarget ? 1 : 0);
     if (currentBackdrop) scene3d.setBackdrop(currentBackdrop);
-    scene3d.resize(canvas.clientWidth || 800, canvas.clientHeight || 480);
+    scene3d.resize(canvas.clientWidth || 800, canvas.clientHeight || 480, air());
 
     const foodGeo = new THREE.IcosahedronGeometry(0.017, 0);
     const foodMat = new THREE.MeshStandardMaterial({ color: '#e8b56a', roughness: 0.8, emissive: '#8a5a22', emissiveIntensity: 0.35 });
@@ -189,10 +188,10 @@ export function createView3D({
     }
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(steps * 9), 3));
     const alpha = new Float32Array(steps * 12).fill(1);
-    for (let i = 0; i < steps * 3; i += 1) alpha[i * 4 + 3] = i % 3 === 0 ? 0.95 : i % 3 === 1 ? 0.55 : 0; // 内缘清楚、外缘化开
+    for (let i = 0; i < steps * 3; i += 1) alpha[i * 4 + 3] = i % 3 === 0 ? 0 : i % 3 === 1 ? 1 : 0; // 中间最实，两边化开，是一条柔和的细线
     geometry.setAttribute('color', new THREE.BufferAttribute(alpha, 4));
     geometry.setIndex(index);
-    const ring = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: '#ffd873', vertexColors: true, transparent: true, side: THREE.DoubleSide, depthWrite: false, depthTest: false, toneMapped: false }));
+    const ring = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: '#12a0c2', vertexColors: true, transparent: true, side: THREE.DoubleSide, depthWrite: false, depthTest: false, toneMapped: false }));
     ring.frustumCulled = false;
     ring.renderOrder = 2;
     ring.visible = false;
@@ -206,7 +205,7 @@ export function createView3D({
     const halfX = TANK.width / 2 - 0.02, halfZ = TANK.depth / 2 - 0.02;
     for (let i = 0; i < steps; i += 1) {
       const angle = i / steps * TAU;
-      [0, 0.02, 0.075].forEach((extra, k) => {
+      [-0.016, 0, 0.016].forEach((extra, k) => {
         const px = clamp(x + Math.cos(angle) * (radius + extra), -halfX, halfX), pz = clamp(z + Math.sin(angle) * (radius + extra), -halfZ, halfZ);
         position.setXYZ(i * 3 + k, px, sandHeightAt(px, pz) + 0.014, pz);
       });
@@ -226,7 +225,7 @@ export function createView3D({
     state = next;
     if (!scene3d) return;
     syncFish(next.fish);
-    if((following&&!agents.has(following)) || (closeAnchor&&!agents.has(closeAnchor)))frameView('close');
+    if (following && !agents.has(following)) frameView('tank');
     syncDecor(next.decor, { rebuild: rebuildDecor });
     if (selection && !next.decor.some((d) => d.id === selection)) selectDecor(null);
     updateSelectionRing();
@@ -234,15 +233,12 @@ export function createView3D({
 
   function syncFish(fishList) {
     const seen = new Set();
-    const crowd = crowding(fishList.length);
     fishList.forEach((fish, index) => {
       seen.add(fish.id);
       const type = FISH_TYPE_BY_ID[fish.species] || FISH_TYPE_BY_ID.sunset;
       const appearance = fishAppearance(fish);
       const stageIndex = stageOf(fish.growth).index;
-      // Keep the smallest fry legible while preserving monotonic growth through adulthood.
-      // 高身的鱼（罗扇、月光银）按体高再收一点，成年后也不会顶满水层。
-      const size = type.body.len * appearance.lenScale * (.27 + 1.27 * fishSizeFactor(fish.growth)) * crowd * (1 - .16 * clamp((type.body.depth - .55) / .4, 0, 1));
+      const traits = temperament(fish), { size, baseSpeed, beatRate } = physique(type, appearance, fish.growth, { count: fishList.length, pace: traits.pace });
       let agent = agents.get(fish.id);
       if (!agent) {
         agent = createAgent(fish, type, appearance, stageIndex, size, index, fishList.length);
@@ -254,11 +250,7 @@ export function createView3D({
       agent.fish = fish;
       agent.targetSize = size;
       const { swimmer } = agent;
-      swimmer.type = type;
-      swimmer.traits = temperament(fish);
-      swimmer.meals = fish.meals;
-      swimmer.baseSpeed = type.motion.speed * (.6 + .24 * swimmer.traits.pace) * appearance.tempo;
-      swimmer.tempo = appearance.tempo;
+      Object.assign(swimmer, { type, traits, meals: fish.meals, baseSpeed, beatRate });
     });
     for (const [id, agent] of agents) {
       if (!seen.has(id)) {
@@ -274,15 +266,15 @@ export function createView3D({
     const group = createFishMesh(type, appearance, fish.growth, settings().fishSegments, scene3d.waterBody ?? null);
     group.rotation.order = 'YZX'; // 先侧倾，再俯仰，最后转向：抬头永远是朝自己的前方抬
     group.userData.fishId = fish.id;
-    // 初始就铺开：沿缸宽均匀分布，深浅/高度按序错开，避免一开局挤成一团
-    const spread = TANK.width * 0.74;
+    // 一打开就铺开在看得见的地方：左右均匀分布，深浅、高度按序错开，避免挤成一团
+    const view = scene3d.rig.stage, spread = Math.min(TANK.width * 0.74, view.half * 1.5);
     const slot = total <= 1 ? 0.5 : index / (total - 1);
-    const x = -spread / 2 + slot * spread + (Math.random() - 0.5) * 0.25;
+    const x = clamp(view.x, (spread - TANK.width * 0.9) / 2, (TANK.width * 0.9 - spread) / 2) + (slot - 0.5) * spread + (Math.random() - 0.5) * 0.25;
     const z = ((index * 0.618) % 1 - 0.5) * TANK.depth * 0.6;
-    const y = sandHeightAt(x, z) + 0.4 + type.motion.depthBias * (TANK.waterY - 1.1) + ((index % 3) - 1) * 0.12;
+    const y = sandHeightAt(x, z) + 0.3 + type.motion.depthBias * (scene3d.level - 0.9) + ((index % 3) - 1) * 0.12;
     const swimmer = createSwimmer({
       id: fish.id, type, traits: temperament(fish), size, x, y, z,
-      yaw: (x > 0 ? Math.PI : 0) + (Math.random() - 0.5) * 0.5, phase: appearance.phase, meals: fish.meals
+      yaw: (x > view.x ? Math.PI : 0) + (Math.random() - 0.5) * 0.5, phase: appearance.phase, meals: fish.meals
     });
     const agent = { id: fish.id, group, typeId: type.id, stageIndex, fish, swimmer, targetSize: size, visualScale: size };
     setFishCastShadow(agent, renderPolicy.effectsLevel > 0);
@@ -392,8 +384,8 @@ export function createView3D({
         const material = node.group.userData.material;
         node.selectionEmissive = material.emissive.clone();
         node.selectionIntensity = material.emissiveIntensity;
-        material.emissive.set('#8c6b2c');
-        material.emissiveIntensity = 0.65;
+        material.emissive.set('#1c7f98');
+        material.emissiveIntensity = 0.28;
       }
     }
     if (!node) {
@@ -406,7 +398,7 @@ export function createView3D({
     const radius = Math.hypot(Math.max(Math.abs(box.min.x), Math.abs(box.max.x)), Math.max(Math.abs(box.min.z), Math.abs(box.max.z))) * node.group.scale.x + 0.05;
     // 水草的叶子会向外弯很多：圈住根部即可，不必把整片叶幅都圈进去
     const base = node.item.kind === 'plant' ? radius * 0.52 : node.item.kind === 'wood' ? radius * 0.72 : radius * 0.86;
-    layoutSelectionRing(node.group.position.x, node.group.position.z, clamp(base, 0.16, 0.8));
+    layoutSelectionRing(node.group.position.x, node.group.position.z, clamp(base * 0.92, 0.14, 0.72));
     selectionRing.visible = true;
   }
 
@@ -423,7 +415,7 @@ export function createView3D({
       if (foods.length >= MAX_FOOD) foods.shift();
       foods.push({
         x: clamp(x + (Math.random() - 0.5) * 0.34, -TANK.width / 2 + 0.15, TANK.width / 2 - 0.15),
-        y: TANK.waterY - 0.04,
+        y: scene3d.level - 0.04,
         z: clamp(z + (Math.random() - 0.5) * 0.24, -TANK.depth / 2 + 0.12, TANK.depth / 2 - 0.12),
         vy: -(0.035 + Math.random() * 0.03),
         phase: Math.random() * TAU,
@@ -457,24 +449,14 @@ export function createView3D({
   }
 
   // ---------------------------------------------------------------- 游动
-  const lure = { ids: new Set(), x: 0, y: 0, z: 0 };
   const swimEnvironment = {
-    halfW: TANK.width / 2, halfD: TANK.depth / 2, waterY: TANK.waterY, floorAt: sandHeightAt,
+    halfW: TANK.width / 2, halfD: TANK.depth / 2, get waterY() { return scene3d?.level || TANK.waterY; }, floorAt: sandHeightAt,
     foods, get obstacles() { return obstacles; }, get night() { return scene3d?.night || 0; },
-    calm: reduceMotion, lure: null, get viewerX() { return scene3d?.camera?.position?.x || 0; }
+    calm: reduceMotion, lure: null, get viewerX() { return scene3d?.camera?.position?.x || 0; }, get stage() { return scene3d?.rig?.stage; }
   };
 
   function updateFish(dt) {
-    lure.ids.clear();
-    if (playMode && mode === 'view' && playPointerActive && playPoint && swimmers.length) {
-      swimmers
-        .map((s) => ({ s, distance: Math.hypot(s.x - playPoint.x, s.y - playPoint.y, s.z - playPoint.z) - s.traits.curiosity * 1.2 }))
-        .sort((a, b) => a.distance - b.distance)
-        .slice(0, 4)
-        .forEach(({ s }) => lure.ids.add(s.id));
-      Object.assign(lure, { x: playPoint.x, y: playPoint.y, z: playPoint.z });
-    }
-    swimEnvironment.lure = lure.ids.size ? lure : null;
+    swimEnvironment.lure = playMode && mode === 'view' && playPointerActive ? lureTo(swimmers, playPoint) : null;
     for (const swimmer of swimmers) {
       const eaten = stepSwimmer(swimmer, swimmers, swimEnvironment, dt);
       if (!eaten) continue;
@@ -543,10 +525,12 @@ export function createView3D({
     advanceMotion(dt,t,(step,time) => { updateFood(step,time); updateFish(step); });
     for (const agent of agents.values()) poseFish(agent);
     pearl(t);
+    accompany(t, dt);
     if (selectionRing && selectionRing.visible) {
       selectionRing.material.opacity = reduceMotion ? 0.95 : 0.86 + Math.sin(t * 2.2) * 0.12;
     }
     scene3d.update(dt, t);
+    updateTag();
     renderPolicy.recordWork(now() - workStartedAt, ts);
     animationHandle = requestAnimationFrame(frame);
   }
@@ -578,7 +562,9 @@ export function createView3D({
   function setMode(next) {
     mode = next === 'decor' ? 'decor' : 'view';
     if (mode !== 'view') setPlayMode(false);
-    canvas.style.cursor = mode === 'decor' ? 'grab' : 'default';
+    hovered = null;
+    canvas.style.cursor = '';
+    scene3d?.raise(mode === 'decor'); // 布景时把眼睛抬高，沙面展开，前后位置看得清
     if (mode === 'view') selectDecor(null);
   }
 
@@ -631,8 +617,44 @@ export function createView3D({
   function moments() {
     return swimmers.map((s) => {
       const spot = s.spotId ? obstacles.find((o) => o.id === s.spotId) : null;
-      return { id: s.id, mood: s.mood, settled: s.settled, buddyId: s.buddyId, spot: spot ? { kind: spot.kind, type: spot.type } : null, speed: s.speed, height: (s.y - sandHeightAt(s.x, s.z)) / TANK.waterY };
+      return { id: s.id, mood: s.mood, settled: s.settled, buddyId: s.buddyId, spot: spot ? { kind: spot.kind, type: spot.type } : null, speed: s.speed, height: (s.y - sandHeightAt(s.x, s.z)) / (scene3d?.level || TANK.waterY) };
     });
+  }
+
+  /** 手机抽屉升起时，让出被盖住的那一截；id 是正在看的鱼。 */
+  function makeRoom(share, id = null) {
+    scene3d?.rig.setCover(share, agents.get(id)?.group.position || null);
+    notifyInteraction();
+  }
+
+  // ---------------------------------------------------------------- 名牌与陪伴
+  /** 让某条鱼的名字在它头顶亮几秒：从列表里点它，或它刚住进来的时候。 */
+  function spotlight(id, seconds = 4.5) {
+    spotlit = id;
+    spotUntil = id ? now() + seconds * 1000 : 0;
+    if (id && agents.has(id)) { lead = id; leadUntil = clock.time + 24; }
+  }
+  const crown = new THREE.Vector3();
+  function updateTag() {
+    const id = agents.has(hovered) ? hovered : agents.has(spotlit) && now() < spotUntil ? spotlit : null;
+    if (!id) { if (tagged) { tagged = false; onTag(null); } return; }
+    const { group, visualScale, swimmer } = agents.get(id);
+    crown.copy(group.position);
+    crown.y += visualScale * (swimmer.type.body.depth * (0.5 + Math.min(0.5, swimmer.type.fins.dorsalSize || 0.2)) + 0.1);
+    crown.project(scene3d.camera);
+    tagged = true;
+    onTag(id, (crown.x + 1) / 2 * canvas.clientWidth, (1 - crown.y) / 2 * canvas.clientHeight - 6);
+  }
+  /** 竖屏只看得到一段鱼缸。没人碰的时候，镜头慢慢陪着一条鱼走，过一阵换一条。 */
+  function accompany(t, dt) {
+    if (!swimmers.length || mode !== 'view' || playMode || following) return;
+    if (!agents.has(lead) || t > leadUntil) {
+      const known = [...swimmers].sort((a, b) => familiarity(b.meals) - familiarity(a.meals));
+      const others = known.filter((s) => s.id !== lead);
+      lead = (others[Math.floor(Math.random() * Math.min(4, others.length))] || known[0]).id;
+      leadUntil = t + 22 + Math.random() * 14;
+    }
+    scene3d.rig.accompany(agents.get(lead).swimmer.x, dt);
   }
 
   function getPointer(event) {
@@ -657,7 +679,7 @@ export function createView3D({
     const point = aimRay(px, py, rect).intersectPlane(middlePlane, new THREE.Vector3());
     if (!point) return null;
     const x = clamp(point.x, -TANK.width / 2 + 0.24, TANK.width / 2 - 0.24);
-    return { x, y: clamp(point.y, sandHeightAt(x, 0) + 0.16, TANK.waterY - 0.2), z: 0 };
+    return { x, y: clamp(point.y, sandHeightAt(x, 0) + 0.12, scene3d.level - 0.15), z: 0 };
   }
 
   function updatePlayPointer(event, p = getPointer(event)) {
@@ -669,35 +691,30 @@ export function createView3D({
     playPointerActive = true;
   }
 
-  /** 屏幕距离最近、且在容差内的鱼；用来照顾手指和小鱼苗。 */
-  function fishNear(px, py, rect, radius) {
-    const at = new THREE.Vector3();
-    let best = null, score = Infinity;
-    for (const agent of agents.values()) {
-      at.copy(agent.group.position).project(scene3d.camera);
-      if (at.z > 1) continue;
-      const d = Math.hypot((at.x + 1) / 2 * rect.width - px, (1 - at.y) / 2 * rect.height - py);
-      if (d < radius && d < score) { score = d; best = agent.id; }
+  /** 指着哪条鱼：按它在画面里的外形（身长、体高、朝向）判断，外面再留一圈宽限，照顾手指和小鱼苗。 */
+  function fishAt(px, py, rect, slop) {
+    const at = new THREE.Vector3(), { distance, top, bottom } = scene3d.frame, pane = rect.height / (top - bottom);
+    let best = null, score = 1;
+    for (const { id, group, visualScale, swimmer } of agents.values()) {
+      const unit = pane * distance / (distance + TANK.front - group.position.z) * visualScale;
+      const turn = Math.abs(Math.cos(swimmer.yaw)), back = Math.cos(swimmer.yaw) * 0.16 * unit; // 尾巴拖在后面，外形中心比身体中心靠后
+      at.copy(group.position).project(scene3d.camera);
+      const dx = ((at.x + 1) / 2 * rect.width - back - px) / (unit * (0.18 + 0.5 * turn) + slop);
+      const dy = ((1 - at.y) / 2 * rect.height - py) / (unit * (swimmer.type.body.depth * 0.5 + 0.08) + slop);
+      const d = Math.hypot(dx, dy);
+      if (d < score) { score = d; best = id; }
     }
     return best;
   }
 
   function pickAt(px, py, rect, pointerType = 'mouse') {
     if (!scene3d) return null;
-    aimRay(px, py, rect);
-    const fishHits = raycaster.intersectObjects([...agents.values()].map((a) => a.group), true);
-    const decorHits = raycaster.intersectObjects([...decorNodes.values()].map((n) => n.group), true);
-    const fishHit = fishHits[0];
-    const decorHit = decorHits[0];
-    if (mode === 'view' && fishHit && (!decorHit || fishHit.distance <= decorHit.distance)) {
-      let obj = fishHit.object;
-      while (obj && !obj.userData?.fishId) obj = obj.parent;
-      if (obj) return { kind: 'fish', id: obj.userData.fishId };
-    }
     if (mode === 'view') {
-      const id = fishNear(px, py, rect, PICK_RADIUS[pointerType] ?? PICK_RADIUS.mouse);
+      const id = fishAt(px, py, rect, PICK_SLOP[pointerType] ?? PICK_SLOP.mouse);
       if (id) return { kind: 'fish', id };
     }
+    aimRay(px, py, rect);
+    const decorHit = raycaster.intersectObjects([...decorNodes.values()].map((n) => n.group), true)[0];
     if (decorHit) {
       let obj = decorHit.object;
       while (obj && !obj.userData?.decorId) obj = obj.parent;
@@ -708,7 +725,15 @@ export function createView3D({
   }
 
   function bindPointer() {
+    let holding = null;
+    const release = () => { clearTimeout(holding); holding = null; };
+    listenerController.signal.addEventListener('abort', release);
+    const askContext = (event, p, pointerType) => {
+      const hit = pickAt(p.x, p.y, p, pointerType);
+      onContext({ kind: hit?.kind || 'none', id: hit?.id, u: p.x / p.width, v: p.y / p.height, x: event.clientX, y: event.clientY });
+    };
     const onPointerDown = (event) => {
+      if (event.button) return; // 右键、中键不参与拖动和点按
       notifyInteraction();
       canvas.focus?.();
       pointers.set(event.pointerId, getPointer(event));
@@ -724,6 +749,7 @@ export function createView3D({
         }
         if(dragState?.decorPicked)onDecorCancel();
         dragState = null;
+        release();
         return;
       }
       const p = getPointer(event);
@@ -745,16 +771,29 @@ export function createView3D({
         mode,
         anchor: decorNode && floorStart ? { x: decorNode.group.position.x - floorStart.x, z: decorNode.group.position.z - floorStart.z } : { x: 0, z: 0 }
       };
+      release();
+      if (event.pointerType === 'touch' && !playMode) holding = setTimeout(() => {
+        if (!dragState || dragState.dragging || pointers.size !== 1) return;
+        dragState.held = true; // 菜单已经弹出，松手时不再当成一次点按
+        askContext(event, p, 'touch');
+      }, HOLD_MS);
     };
 
     const onPointerMove = (event) => {
       notifyInteraction();
       if (pointers.has(event.pointerId)) pointers.set(event.pointerId, getPointer(event));
       if (playMode && mode === 'view') updatePlayPointer(event);
+      if (event.pointerType === 'mouse' && !event.buttons) {
+        const p = getPointer(event), at = now();
+        scene3d?.hover(p.x / p.width * 2 - 1, 1 - p.y / p.height * 2);
+        if (at - hoverAt > 50) { hoverAt = at; hovered = mode === 'view' && !playMode && scene3d ? fishAt(p.x, p.y, p, 4) : null; }
+        return;
+      }
       if (pointers.size === 2) {
         const [a, b] = [...pointers.values()];
         const dist = Math.hypot(a.x - b.x, a.y - b.y);
-        if (lastPinch > 0) scene3d?.zoom(lastPinch / Math.max(1, dist));
+        const box = canvas.getBoundingClientRect();
+        if (lastPinch > 0) scene3d?.zoom(lastPinch / Math.max(1, dist), (a.x + b.x) / 2 / box.width, (a.y + b.y) / 2 / box.height);
         lastPinch = dist;
         return;
       }
@@ -765,8 +804,11 @@ export function createView3D({
       dragState.lastY = event.clientY;
       dragState.moved += Math.abs(dx) + Math.abs(dy);
       dragState.maxDistance = Math.max(dragState.maxDistance, Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY));
+      if (dragState.held) return;
       if (!dragState.dragging && dragState.maxDistance > 8) {
         dragState.dragging = true;
+        hovered = null;
+        release();
         if (mode === 'decor' && dragState.hit?.kind === 'decor') {
           selectDecor(dragState.hit.id);
           onPickDecor(dragState.hit.id);
@@ -791,12 +833,13 @@ export function createView3D({
         return;
       }
       if (dragState.dragging) {
-        scene3d?.orbit(dx / Math.max(220, canvas.clientWidth), -dy / Math.max(180, canvas.clientHeight));
+        scene3d?.pan(dx / Math.max(220, canvas.clientWidth), dy / Math.max(180, canvas.clientHeight));
       }
     };
 
     const finish = (event) => {
       notifyInteraction();
+      release();
       pointers.delete(event.pointerId);
       if (pointers.size < 2) lastPinch = 0;
       if (playTouchPointerId === event.pointerId) {
@@ -806,7 +849,8 @@ export function createView3D({
       if (!dragState || dragState.pointerId !== event.pointerId) return;
       const stateSnapshot = dragState;
       dragState = null;
-      canvas.style.cursor = mode === 'decor' ? 'grab' : 'default';
+      canvas.style.cursor = '';
+      if (stateSnapshot.held) return;
       if (event.type === 'pointercancel') {if(stateSnapshot.decorPicked)onDecorCancel();return;}
       if (stateSnapshot.dragging && mode === 'decor' && stateSnapshot.hit?.kind === 'decor') {
         const node = decorNodes.get(stateSnapshot.hit.id);
@@ -849,6 +893,8 @@ export function createView3D({
     const onPointerLeave = (event) => {
       notifyInteraction();
       playPointerActive = false;
+      hovered = null;
+      scene3d?.hover(0, 0);
       if (playTouchPointerId === event.pointerId) playTouchPointerId = null;
       if (dragState && dragState.pointerId === event.pointerId && dragState.dragging) finish(event);
     };
@@ -858,14 +904,20 @@ export function createView3D({
     canvas.addEventListener('pointerup', finish, { signal: listenerController.signal });
     canvas.addEventListener('pointercancel', finish, { signal: listenerController.signal });
     canvas.addEventListener('pointerleave', onPointerLeave, { signal: listenerController.signal });
+    canvas.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      if (event.pointerType === 'touch' || dragState?.held) return; // 触屏由长按计时负责，不重复弹
+      askContext(event, getPointer(event), 'mouse');
+    }, { signal: listenerController.signal });
 
-    // 滚轮先让给页面滚动。捏合触控板（浏览器会带上 ctrlKey）、按住 Ctrl/⌘，或身后没有页面可滚的沉浸画面，才是缩放。
+    // 和「照片」「地图」一样：滚轮与捏合朝指针所在处缩放，触控板横着滑是沿鱼缸走。整个窗口都是鱼缸，不再和页面抢滚动。
     const onWheel = (event) => {
-      if (!event.ctrlKey && !event.metaKey && !wheelZooms()) { onWheelPassed(); return; }
       notifyInteraction();
       event.preventDefault();
-      const delta = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 300 : 1);
-      scene3d?.zoom(Math.exp(clamp(delta * (event.ctrlKey ? 0.006 : 0.0006), -0.08, 0.08))); // 捏合的步子很碎，按幅度缩放才跟手
+      const unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 300 : 1, box = canvas.getBoundingClientRect();
+      if (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) { scene3d?.pan(-event.deltaX * unit / Math.max(220, box.width), 0); return; }
+      const amount = clamp(event.deltaY * unit * (event.ctrlKey ? 0.008 : 0.0011), -0.14, 0.14); // 捏合的步子很碎，按幅度缩放才跟手
+      scene3d?.zoom(Math.exp(amount), (event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
     };
     canvas.addEventListener('wheel', onWheel, { passive: false, signal: listenerController.signal });
 
@@ -888,8 +940,8 @@ export function createView3D({
         } else {
           event.preventDefault();
           const dx = event.key === 'ArrowLeft' ? -0.08 : event.key === 'ArrowRight' ? 0.08 : 0;
-          const dy = event.key === 'ArrowUp' ? -0.06 : event.key === 'ArrowDown' ? 0.06 : 0;
-          if (dx || dy) scene3d?.orbit(dx, dy);
+          const dy = event.key === 'ArrowUp' ? 0.06 : event.key === 'ArrowDown' ? -0.06 : 0;
+          if (dx || dy) scene3d?.pan(-dx, dy);
         }
       } else if ((event.key === ' ' || event.code === 'Space') && mode === 'view') {
         event.preventDefault();
@@ -901,7 +953,7 @@ export function createView3D({
 
   function feedAt(u,v){
     if(!scene3d||mode!=='view'||!canFeed())return;
-    const {x,z}=feedingPoint(scene3d.camera,u,v);
+    const {x,z}=feedingPoint(scene3d.camera,u,v,scene3d.level);
     if(Number.isFinite(x)&&spawnFood(x,z,6)){
       scene3d.addRipple(x,z,.6);
       onFeed({x,z,source:'point'});
@@ -935,8 +987,8 @@ export function createView3D({
 
   function getCameraInfo() {
     if (!scene3d || disposed) return null;
-    const { yaw, pitch, distance, target } = scene3d.cameraState;
-    return Object.freeze({ yaw, pitch, distance, target: Object.freeze({ x: target.x, y: target.y, z: target.z }) });
+    const { want, isDefault, mode: framing } = scene3d.rig, { zoom, level } = scene3d.frame;
+    return Object.freeze({ ...want, framing, isDefault, shownZoom: zoom, waterLevel: level });
   }
 
   // ---------------------------------------------------------------- 生命周期
@@ -967,12 +1019,19 @@ export function createView3D({
     return selection;
   }
 
+  /** 十三种造景各画一张小样，给素材面板用。返回 { typeId: 图片地址 }。 */
+  function decorThumbnails() {
+    if (disposed || contextLost || !scene3d) return {};
+    const items = Object.entries(DECOR_KINDS).flatMap(([kind, { types }]) => types.map((type) => ({ id: type.id, appearance: decorAppearance(kind, type.id, hashSeed(`library:${type.id}`)) })));
+    return scene3d.renderTiles(items, (item, water) => createDecorMesh(item.appearance, { quality: 'high', water }), disposeDecor);
+  }
+
   // Changing the backing buffer clears it. Resize just before the next
   // draw (or synchronous photo), never after a rendered frame.
   function resize() { needsResize = true; }
   function flushSize() {
     if (!needsResize || !scene3d) return;
-    scene3d.resize(canvas.clientWidth, canvas.clientHeight);
+    scene3d.resize(canvas.clientWidth, canvas.clientHeight, air());
     needsResize = false;
   }
 
@@ -1001,7 +1060,7 @@ export function createView3D({
 
   return {
     setState, setMode, setPlayMode, greetFish, celebrate, welcome, setNight, setBackdrop, feedRandom, resize, pause, resume, dispose,
-    captureFrame, resetCamera, frameView, feedAt,
+    captureFrame, resetCamera, frameView, feedAt, spotlight, makeRoom, decorThumbnails,
     get cameraInfo() { return getCameraInfo(); },
     setQualityPolicy, setActivity, notifyInteraction,
     selectDecor, getSelected, nudgeSelected,

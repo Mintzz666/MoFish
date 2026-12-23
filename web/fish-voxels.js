@@ -7,7 +7,7 @@
 import { FISH_TYPE_BY_ID, FISH_TYPES } from './catalog.js';
 
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
-const EYE_DARK = '#10191e';
+const EYE_DARK = '#16201f';
 const EYE_GLINT = '#fffdf3';
 
 // ------------------------------------------------------------------ 颜色
@@ -57,11 +57,12 @@ function paletteOf(appearance) {
     low: mixHex(mixHex(appearance.belly, '#fff3e0', 0.4), body, 0.34),
     accent,
     accentDeep: shift(accent, { hue: cool * 0.5, light: -0.075 }),
-    fin,
-    finRoot: mixHex(fin, body, 0.5),
-    finTip: mixHex(fin, '#fff8ea', 0.5),
-    finRib: mixHex(fin, accent, 0.42),
-    cheek: mixHex(accent, '#ffb3a4', 0.66)
+    fin: mixHex(mixHex(fin, body, 0.34), '#fffaf0', 0.2),
+    finRoot: mixHex(fin, body, 0.66),
+    finTip: mixHex(mixHex(fin, body, 0.3), '#fffaf0', 0.62),
+    finRib: mixHex(mixHex(fin, body, 0.4), accent, 0.2),
+    ring: mixHex(shift(body, { hue: -cool * 0.5, light: 0.1 }), '#fff4dc', 0.4),
+    cheek: mixHex(body, '#ffb3a4', 0.5)
   };
 }
 
@@ -79,6 +80,7 @@ const OUTLINE = {
   whisker: [[0.42, 0.48, 0.62, 0.8, 0.95, 1, 0.98, 0.84, 0.5], [0.42, 0.46, 0.54, 0.62, 0.68, 0.7, 0.7, 0.64, 0.46]]
 };
 const GIRTH = [0.2, 0.4, 0.68, 0.92, 1, 0.96, 0.84, 0.64, 0.38];
+const STOUT = { whisker: 1.36, mint: 1.1, dart: 1.08, ribbon: 0.92 }; // 画面里的体高微调，不改动目录里的体型数据
 
 function curve(values, u) {
   const t = clamp(u, 0, 1) * (values.length - 1);
@@ -96,7 +98,7 @@ const DORSAL = {
   mint: [[0.58, 0], [0.44, 0.46], [0.34, 0.5], [0.36, 0]],
   moon: [[0.7, 0], [0.52, 0.32], [0.34, 0.54], [0.17, 0.62], [0.18, 0.42], [0.21, 0.2], [0.24, 0]],
   coral: [[0.66, 0], [0.54, 0.26], [0.4, 0.34], [0.26, 0.28], [0.22, 0]],
-  ribbon: [[0.8, 0], [0.76, 0.24], [0.4, 0.3], [0.06, 0.26], [-0.02, 0]],
+  ribbon: [[0.78, 0], [0.66, 0.16], [0.4, 0.2], [0.1, 0.18], [-0.02, 0]],
   puff: [[0.4, 0], [0.3, 0.2], [0.2, 0.2], [0.18, 0]],
   fan: [[0.76, 0], [0.62, 0.12], [0.42, 0.22], [0.2, 0.3], [0.08, 0.28], [0.12, 0.13], [0.14, 0]],
   dart: [[0.6, 0], [0.42, 0.56], [0.33, 0.6], [0.38, 0]],
@@ -107,7 +109,7 @@ const ANAL = {
   mint: [[0.38, 0], [0.24, 0.36], [0.18, 0.34], [0.2, 0]],
   moon: [[0.52, 0], [0.38, 0.26], [0.24, 0.44], [0.12, 0.52], [0.14, 0.32], [0.18, 0.14], [0.2, 0]],
   coral: [[0.42, 0], [0.32, 0.22], [0.2, 0.26], [0.18, 0]],
-  ribbon: [[0.52, 0], [0.48, 0.2], [0.2, 0.26], [0.02, 0.22], [-0.02, 0]],
+  ribbon: [[0.62, 0], [0.5, 0.13], [0.24, 0.17], [0.06, 0.15], [-0.02, 0]],
   puff: [[0.34, 0], [0.26, 0.15], [0.18, 0.15], [0.16, 0]],
   fan: [[0.56, 0], [0.42, 0.13], [0.22, 0.25], [0.08, 0.27], [0.12, 0.13], [0.14, 0]],
   dart: [[0.4, 0], [0.26, 0.42], [0.19, 0.42], [0.22, 0]],
@@ -198,7 +200,7 @@ export function sketchFish(appearance, { detail = 1 } = {}) {
   const props = appearance.props || { head: 1, fin: 1, eye: 1 };
   const palette = paletteOf(appearance);
   const cols = clamp(Math.round(19 * (type.body.len / 0.55) * detail), 11, 30);
-  const rows = clamp(Math.round(cols * type.body.depth * (appearance.depthScale || 1)), 4, 20);
+  const rows = clamp(Math.round(cols * type.body.depth * (STOUT[type.id] || 1) * (appearance.depthScale || 1)), 4, 20);
   const depth = clamp(Math.round((rows * type.body.width * 1.12 - 1) / 2) * 2 + 1, 3, 9);
   const [upper, lower] = OUTLINE[type.id] || OUTLINE.sunset;
   const mid = (rows - 1) / 2;
@@ -243,19 +245,18 @@ export function sketchFish(appearance, { detail = 1 } = {}) {
   // 以前用整格白色当高光，正面看总像压着眉毛瞪人；现在从哪个角度看都是圆亮的眼睛。
   const surface = [];
   const paint = (x, y, color) => { if (byCell.has(`${x},${y}`)) surface.push({ x, y, color }); };
-  const big = rows >= 12, wide = rows >= 7 || props.eye > 1.1;
+  const big = rows >= 12, wide = rows >= 7;
   const eyeX = Math.min(cols - 3, Math.round((cols - 1) * (type.id === 'whisker' || type.id === 'ribbon' ? 0.86 : 0.79)));
   const head = column[eyeX];
   const eyeY = clamp(Math.round(head.centre + (rows < 7 ? -0.4 : head.h * 0.06)), head.bot + (rows < 6 ? 0 : 1), Math.max(head.bot, head.top - (big ? 3 : 2)));
-  const eye = big ? [[0, 0], [1, 0], [0, 1], [1, 1], [0, 2], [1, 2]] : wide ? [[0, 0], [1, 0], [0, 1], [1, 1]] : [[0, 0], [0, 1]];
-  if (rows >= 7) for (const [dx, dy] of [[-1, 0], [-1, 1], [0, big ? 3 : 2], [1, big ? 3 : 2]]) paint(eyeX + dx, eyeY + dy, palette.sheen);
+  const eye = wide ? [[0, 0], [1, 0], [0, 1], [1, 1]] : [[0, 0]];
+  if (wide) for (const [dx, dy] of big ? [[-1, 0], [-1, 1], [0, 2], [1, 2], [2, 0], [2, 1], [0, -1], [1, -1]] : [[-1, 0], [-1, 1], [0, 2], [1, 2]]) paint(eyeX + dx, eyeY + dy, palette.ring);
   const eyeTop = eye.at(-1)[1];
   const eyeCells = eye.map(([dx, dy]) => ({ x: eyeX + dx, y: eyeY + dy })).filter((c) => byCell.has(`${c.x},${c.y}`));
-  const glints = [{ x: eyeX + (wide ? 0.52 : 0.42), y: eyeY + eyeTop + 0.38, size: wide ? 0.62 : 0.5, color: EYE_GLINT }];
-  if (big) glints.push({ x: eyeX + 1.32, y: eyeY + 0.32, size: 0.32, color: '#9fc4c6' });
+  const glints = [{ x: eyeX + (wide ? 1.42 : 0.66), y: eyeY + eyeTop + (wide ? 0.5 : 0.66), size: wide ? 0.56 : 0.36, color: EYE_GLINT }];
   // 眼睛是一颗微微凸出的整块：所有格子齐平，不会被身体的阶梯切成 L 形
   const eyeZ = Math.max(...eyeCells.map((c) => byCell.get(`${c.x},${c.y}`).thick)) / 2 + 0.12;
-  if (rows >= 6) { paint(eyeX - 1, eyeY - 1, palette.cheek); if (big) paint(eyeX, eyeY - 1, palette.cheek); }
+  if (big) paint(eyeX - 1, eyeY - 2, palette.cheek);
   const nose = column[cols - 1];
   const mouthY = Math.max(nose.bot, Math.round(nose.centre - 0.6));
   const mouth = byCell.get(`${cols - 1},${mouthY}`);

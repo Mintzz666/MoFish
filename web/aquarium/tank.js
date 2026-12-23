@@ -1,11 +1,15 @@
 // 鱼缸的公共尺度与地形：3D、2D 与游动逻辑读同一份数字。不依赖 Three.js。
 import { smoothstep } from './motion.js';
 
+/**
+ * 宽和深固定（旧存档里的造景只记平面位置，换算永远不变）；
+ * 水深跟着窗口走，见 frame.js。这里的 waterY 是 16:9 窗口下的水深，也是还没量到窗口时的初值。
+ */
 export const TANK = Object.freeze({
   width: 4.84,
-  height: 2.53,
+  height: 2.8,
   depth: 2.2,
-  waterY: 2.354,
+  waterY: 2.6,
   sandY: 0,
   front: 1.1
 });
@@ -30,9 +34,9 @@ export const SAND_HEIGHT_GLSL = `
 
 // 真实的石头偏灰：[压灰程度, 目标色调]。只影响显示，不改动存档里的外观种子。
 export const STONE_TONES = Object.freeze({
-  ridged: Object.freeze([0.66, '#8d999c']),
-  porous: Object.freeze([0.3, '#6d564b']),
+  ridged: Object.freeze([0.72, '#7e8789']),
+  porous: Object.freeze([0.42, '#5d4c45']),
   smooth: Object.freeze([0.55, '#a39a8a']),
-  layered: Object.freeze([0.56, '#767f8a']),
-  blocky: Object.freeze([0.28, '#c2a47c'])
+  layered: Object.freeze([0.62, '#6d757d']),
+  blocky: Object.freeze([0.34, '#b89c78'])
 });

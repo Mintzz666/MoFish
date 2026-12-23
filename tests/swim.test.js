@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FISH_TYPES } from '../web/catalog.js';
-import { mulberry32 } from '../web/model.js';
-import { GAITS, beckon, createSwimmer, familiarity, setMood, stepSwimmer } from '../web/aquarium/swim.js';
+import { fishAppearance, mulberry32 } from '../web/model.js';
+import { GAITS, beckon, createSwimmer, familiarity, lureTo, physique, setMood, stepSwimmer } from '../web/aquarium/swim.js';
 import { TANK, sandHeightAt } from '../web/aquarium/scene.js';
 
 const DT = 1 / 30;
@@ -17,13 +17,13 @@ function tank({ count = 9, night = 0, seed = 7, calm = false } = {}) {
   const rnd = mulberry32(seed);
   const env = { halfW: TANK.width / 2, halfD: TANK.depth / 2, waterY: TANK.waterY, floorAt: sandHeightAt, obstacles: OBSTACLES, foods: [], night, calm, lure: null, viewerX: 0 };
   const fish = Array.from({ length: count }, (_, i) => {
-    const type = FISH_TYPES[i % FISH_TYPES.length];
+    const type = FISH_TYPES[i % FISH_TYPES.length], growth = [0.02, 0.3, 0.6, 1][i % 4], traits = { pace: rnd(), curiosity: rnd(), shoal: rnd() };
+    const { size, ...pacing } = physique(type, fishAppearance({ species: type.id, growth, look: { seed: 100 + i, v: 1 } }), growth, { count, pace: traits.pace });
     const swimmer = createSwimmer({
-      id: `f${String(i).padStart(2, '0')}`, type, traits: { pace: rnd(), curiosity: rnd(), shoal: rnd() }, size: type.body.len * 1.4,
+      id: `f${String(i).padStart(2, '0')}`, type, traits, size,
       x: -1.8 + i * 3.6 / Math.max(1, count - 1), y: 1.1, z: (rnd() - 0.5) * 0.8, yaw: rnd() < 0.5 ? 0 : Math.PI, meals: i * 5
     }, rnd);
-    swimmer.baseSpeed = type.motion.speed * 0.7;
-    return swimmer;
+    return Object.assign(swimmer, pacing);
   });
   const step = (dt = DT) => fish.map((f) => stepSwimmer(f, fish, env, dt, rnd));
   return { env, fish, step, rnd };
@@ -46,6 +46,16 @@ test('ten minutes of swimming never snaps a heading, leaves the tank or produces
   }
   assert.ok(sharpest < 0.2, `turning is always gradual, sharpest single frame was ${sharpest.toFixed(3)} rad`);
   assert.ok(right / moving > 0.85, `fish look where they climb or dive (${(100 * right / moving).toFixed(0)}%)`);
+});
+
+test('fish swim instead of sliding: one tail beat carries them about a body length, young or grown', () => {
+  for (const type of FISH_TYPES) for (const growth of [0.02, 0.5, 1]) {
+    const { size, baseSpeed, beatRate } = physique(type, { lenScale: 1, tempo: 1 }, growth);
+    const stride = baseSpeed / (GAITS[type.id].hz * beatRate * 1.2) / size, pace = baseSpeed / size;
+    assert.ok(stride > 0.3 && stride < 1.05, `${type.id} at ${growth} covers ${stride.toFixed(2)} body lengths per beat`);
+    assert.ok(pace > 0.4 && pace < 4.4, `${type.id} at ${growth} cruises at ${pace.toFixed(2)} body lengths per second`);
+    assert.ok(size > 0.07 && size < 0.5, `${type.id} at ${growth} stays a small part of a ${TANK.width} wide window`);
+  }
 });
 
 test('the tail beat stays smooth no matter how long the page has been open', () => {
@@ -112,6 +122,38 @@ test('night is genuinely quieter, while the nocturnal bottom dweller stays up', 
   const total = (map) => [...map].filter(([id]) => id !== 'whisker').reduce((sum, [, d]) => sum + d, 0);
   assert.ok(total(dark) < total(day) * 0.62, 'day fish settle down after lights out');
   assert.ok(dark.get('whisker') > day.get('whisker') * 0.8, 'the whisker keeps patrolling');
+});
+
+test('playing draws the few nearest, most curious fish to the fingertip and leaves the rest alone', () => {
+  const { fish, step, env } = tank({ count: 9, seed: 5 });
+  const point = { x: 1.2, y: 1.4, z: 0 }, gap = (a) => Math.hypot(a.x - point.x, a.y - point.y, a.z - point.z);
+  assert.equal(lureTo(fish, null), null);
+  assert.equal(lureTo([], point), null);
+  const chosen = lureTo(fish, point).ids, before = new Map(fish.map((a) => [a.id, gap(a)]));
+  assert.equal(chosen.size, 4);
+  for (let f = 0; f < 8 / DT; f += 1) { env.lure = { ...lureTo(fish, point), ids: chosen }; step(); }
+  const called = fish.filter((a) => chosen.has(a.id));
+  assert.ok(called.every((a) => gap(a) < Math.max(0.9, before.get(a.id))), 'everyone called has come over');
+  assert.ok(called.reduce((sum, a) => sum + gap(a), 0) / called.length < 0.8);
+});
+
+test('on a phone the fish keep to the part of the tank you can see, without being glued to it', () => {
+  const share = (stage) => {
+    const { fish, step, env } = tank({ count: 3, seed: 21 });
+    env.stage = stage;
+    let seen = 0, frames = 0;
+    const left = new Set();
+    for (let f = 0; f < 600 / DT; f += 1) {
+      step();
+      if (f * DT < 30) continue;
+      for (const a of fish) { frames += 1; if (Math.abs(a.x - 0.4) < 1.14) seen += 1; else left.add(a.id); }
+    }
+    return { seen: seen / frames, left: left.size };
+  };
+  const phone = share({ x: 0.4, half: 1.14 }), wide = share({ x: 0, half: 2.8 });
+  assert.ok(phone.seen > 0.72, `in sight ${(100 * phone.seen).toFixed(0)}% of the time`);
+  assert.ok(phone.seen > wide.seen + 0.12, `more than when the whole tank is visible (${(100 * wide.seen).toFixed(0)}%)`);
+  assert.ok(phone.left > 0, 'they still wander off now and then');
 });
 
 test('a greeting, a call and a visit to the glass are gentle, finite and temporary', () => {

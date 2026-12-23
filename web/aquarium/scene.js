@@ -1,97 +1,45 @@
 // 3D 鱼缸场景：本机 GPU 实时渲染，无外部模型/贴图/字体/远程资源。
 //
+// 窗口就是鱼缸：前玻璃贴着窗口边缘，水面以上是空气（工具栏就放在那里），水面以下是一整片水。
 // 光只有一个来源：阳光（夜里是月光）穿过水面。它同时决定影子、水下光网、光柱和水色，
-// 具体着色在 underwater.js；本文件负责缸体、地形、水面、浮游物和镜头。
+// 具体着色在 underwater.js，取景在 frame.js；本文件负责地形、水面、浮游物和把它们组装起来。
 // 效果档只改变像素密度、阴影、光网与粒子数量，不改变几何和存档坐标。
 import * as THREE from 'three';
-import { createGlassTank, GLASS_THICKNESS, SUBSTRATE_DEPTH } from './glass.js';
-import { SCENE_PALETTES, SAND_COLORS, WATER_TINTS, paintTankBackdrop, paintDistantGarden, sandShadeAt } from './scene-palette.js';
+import { createPane } from './pane.js';
+import { createRig, frustum } from './frame.js';
+import { SCENE_PALETTES, SAND_COLORS, WATER_TINTS, paintDistantGarden, roomColor, sandShadeAt } from './scene-palette.js';
 import { drawCoverImage, normalizeBackdrop, paintPresetBackdrop } from './backdrop.js';
+import { BEAM, BUBBLE_FRAG, BUBBLE_VERT, MOTE_FRAG, MOTE_VERT, PLAIN_VERT, SHAFT_FRAG, SURFACE_FRAG, SURFACE_VERT } from './scene-shaders.js';
 import { copyCanvasFrame } from '../capture-frame.js';
 import { createWater, submerge } from './underwater.js';
 import { TANK, sandHeightAt } from './tank.js';
 
 export { TANK, sandHeightAt };
 
-// 默认机位略低于水面：既看得见缸口，也能从水下看到水面的波光。
-export const DEFAULT_VIEW = Object.freeze({ fov: 42, yaw: 0, pitch: 0.21, distance: 5.1, targetY: 1.02, offsetZ: 0.15 });
+// 画面里看得到的水比鱼能游到的更宽：没有侧壁和墙角，两边慢慢化进水色里。
+const REACH = 4.4;
+const BACK = -TANK.depth / 2 - 0.06;
+const OVERHEAD = 1.5;    // 背板高出水面的倍数，见 backWall
+const PHOTO_WIDTH = 6.5; // 背景图按这个宽度铺，默认视角刚好看全；再往两侧是镜像，不露边
 
-// A tap selects a column on the water. Project it from the actual camera
-// after orbit/zoom. Vertical position controls depth when tapping below the rim.
-export function feedingPoint(camera, u, v) {
-  const ray = new THREE.Raycaster();
-  ray.setFromCamera(new THREE.Vector2(2*u-1, 1-2*v),camera);
-  const y = TANK.waterY - .04;
-  const xLimit=TANK.width/2-.2, zLimit=TANK.depth/2-.23;
-  const point = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-y),new THREE.Vector3());
-  if (point && Math.abs(point.x)<=xLimit && Math.abs(point.z)<=zLimit) return point;
-  // Intersect the vertical screen column with the food's surface height.
-  const normal = new THREE.Vector3(1,0,(2*u-1)/camera.projectionMatrix.elements[0]).applyQuaternion(camera.quaternion);
-  const origin=camera.position;
-  const target=new THREE.Vector3(0,y,THREE.MathUtils.clamp((v-.5)*TANK.depth,-zLimit,zLimit));
-  const offset=normal.dot(origin)-normal.dot(target);
-  if(Math.abs(normal.x)>.0001) target.x=offset/normal.x;
-  if (Math.abs(target.x)>xLimit || Math.abs(normal.x)<=.0001) {
-    target.x=THREE.MathUtils.clamp(target.x,-xLimit,xLimit);
-    if (Math.abs(normal.z)>.0001) target.z+= (offset-normal.x*target.x)/normal.z;
-    target.z=THREE.MathUtils.clamp(target.z,-zLimit,zLimit);
-  }
-  return target;
-}
-
-/**
- * 「水下近景」离缸中心多远。横屏贴着前玻璃看；竖屏很窄，再贴近一条成鱼就占满画面，
- * 所以退到前玻璃的整个高度刚好铺满屏幕，左右仍能放下一整条鱼。
- */
-export function closeDistance(aspect, view = DEFAULT_VIEW) {
-  const wide = Math.min(3.35, 4.85 / Math.max(1.6, aspect));
-  const tall = TANK.depth / 2 + (TANK.height + 0.08) / 2 / Math.tan(THREE.MathUtils.degToRad(view.fov / 2));
-  return THREE.MathUtils.lerp(tall, wide, THREE.MathUtils.smoothstep(aspect, 0.6, 1));
-}
-
-/** 让整只玻璃缸刚好装进画面（四角不裁切，也不浪费边距），返回相对默认距离的倍数。 */
-export function tankFitScale(aspect, view = DEFAULT_VIEW) {
-  const tan = Math.tan(THREE.MathUtils.degToRad(view.fov / 2));
-  const c = Math.cos(view.pitch), s = Math.sin(view.pitch);
-  const hx = TANK.width / 2 + GLASS_THICKNESS, hz = TANK.depth / 2 + GLASS_THICKNESS;
-  let need = 0;
-  for (const y of [-SUBSTRATE_DEPTH - GLASS_THICKNESS - 0.04, TANK.height]) {
-    for (const z of [-hz, hz]) {
-      // 相机坐标系里，角点相对目标点的偏移；解出让它落在安全框内所需的最小距离
-      const dy = y - view.targetY, dz = z - view.offsetZ;
-      const up = dy * c - dz * s, toward = dy * s + dz * c;
-      need = Math.max(need, toward + Math.abs(up) / (tan * 0.945), toward + hx / (tan * Math.max(0.2, aspect) * 0.965));
-    }
-  }
-  return need / view.distance;
+/** 点哪里，食物就落到哪里：点在沙面上就落在那一处，点在水里就从那一列的水面撒下来。 */
+export function feedingPoint(camera, u, v, level = TANK.waterY) {
+  const { ray } = (() => { const caster = new THREE.Raycaster(); caster.setFromCamera(new THREE.Vector2(2 * u - 1, 1 - 2 * v), camera); return caster; })();
+  const xLimit = TANK.width / 2 - 0.2, zLimit = TANK.depth / 2 - 0.23;
+  const floor = ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.1), new THREE.Vector3());
+  const point = floor && Math.abs(floor.z) <= TANK.depth / 2 ? floor
+    : ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3()) || new THREE.Vector3();
+  return new THREE.Vector3(clamp(point.x, -xLimit, xLimit), level - 0.04, clamp(point.z, -zLimit, zLimit));
 }
 
 export const QUALITY = {
-  high: {
-    pixelRatio: 2,
-    shadows: true,
-    shadowSize: 2048,
-    antialias: true,
-    caustics: true,
-    motes: 150,
-    fishSegments: 'high',
-    decorDetail: 'high'
-  },
-  low: {
-    pixelRatio: 1,
-    shadows: false,
-    shadowSize: 512,
-    antialias: false,
-    caustics: false,
-    motes: 60,
-    fishSegments: 'low',
-    decorDetail: 'low'
-  }
+  high: { antialias: true, caustics: true, motes: 110, fishSegments: 'high', decorDetail: 'high' },
+  low: { antialias: false, caustics: false, motes: 50, fishSegments: 'low', decorDetail: 'low' }
 };
 
-// 清晰度按「总像素预算」分配，而不是一刀切的倍率：手机上的小鱼缸可以画得很细，
-// 大屏全屏观赏时则自动收敛，发热与画面大小脱钩。
-const PIXEL_BUDGET = [0.7e6, 1.45e6, 4.2e6];
+// 清晰度按「总像素预算」分配，而不是一刀切的倍率：手机上可以画得很细，
+// 大屏全窗观赏时自动收敛，发热与窗口大小脱钩。
+const PIXEL_BUDGET = [0.9e6, 3.2e6, 5.2e6];
 const PIXEL_CAP = [1.5, 2, 2];
 export function pixelRatioFor(level, width, height, devicePixelRatio = 1) {
   const area = Math.max(1, width * height);
@@ -107,224 +55,13 @@ const NIGHT = makePalette(SCENE_PALETTES.night);
 
 function createBackdropSurface() {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 270;
-  const ctx = canvas.getContext('2d');
-  paintTankBackdrop(ctx, canvas.width, canvas.height);
+  canvas.width = 1280;
+  canvas.height = 640;
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  return { canvas, ctx, texture };
+  texture.wrapS = THREE.MirroredRepeatWrapping;
+  return { canvas, ctx: canvas.getContext('2d'), texture };
 }
-
-/** 缸底在桌面上的接触阴影：没有它，鱼缸像悬在空中。 */
-function contactShadowTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createRadialGradient(32, 32, 8, 32, 32, 31);
-  grad.addColorStop(0, 'rgba(18,42,38,0.62)');
-  grad.addColorStop(0.55, 'rgba(18,42,38,0.3)');
-  grad.addColorStop(1, 'rgba(18,42,38,0)');
-  ctx.scale(2, 1);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(canvas);
-}
-
-const SURFACE_VERT = `
-  varying vec3 vWorld;
-  varying vec2 vSlope;
-  varying float vRing;
-  uniform float uTime;
-  uniform float uMotion;
-  uniform vec4 uRipples[8];
-  void wave(vec2 p, vec2 dir, float k, float w, float a, inout float lift, inout vec2 slope) {
-    float phase = dot(p, dir) * k + uTime * w;
-    lift += sin(phase) * a;
-    slope += dir * k * a * cos(phase);
-  }
-  void main() {
-    vec4 world = modelMatrix * vec4(position, 1.0);
-    float lift = 0.0;
-    vec2 slope = vec2(0.0);
-    wave(world.xz, vec2(0.94, 0.34), 2.3, 0.85, 0.0064, lift, slope);
-    wave(world.xz, vec2(-0.5, 0.87), 3.7, 1.15, 0.0040, lift, slope);
-    wave(world.xz, vec2(0.2, -0.98), 6.1, 1.70, 0.0021, lift, slope);
-    wave(world.xz, vec2(-0.9, -0.42), 9.7, 2.30, 0.0010, lift, slope);
-    lift *= uMotion; slope *= uMotion;
-    vRing = 0.0;
-    for (int i = 0; i < 8; i++) {
-      float age = max(0.0, uTime - uRipples[i].z);
-      vec2 delta = world.xz - uRipples[i].xy;
-      float d = length(delta);
-      // 波前之外还没有动静；波圈向外走、越走越弱
-      float reached = smoothstep(0.0, 0.16, age * 0.62 + 0.06 - d);
-      float power = uRipples[i].w * exp(-d * 1.1 - age * 0.95) * reached;
-      float phase = d * 24.0 - age * 9.0;
-      lift += sin(phase) * power * 0.016;
-      slope += delta / max(0.03, d) * cos(phase) * power * 0.3;
-      vRing += abs(cos(phase)) * power;
-    }
-    world.y += lift;
-    vWorld = world.xyz;
-    vSlope = slope;
-    gl_Position = projectionMatrix * viewMatrix * world;
-  }
-`;
-
-const SURFACE_FRAG = `
-  varying vec3 vWorld;
-  varying vec2 vSlope;
-  varying float vRing;
-  uniform float uTime;
-  uniform float uMotion;
-  uniform float uNight;
-  uniform float uSparkle;
-  uniform vec3 uKey;
-  uniform vec3 uDeep;
-  uniform vec3 uShallow;
-  uniform sampler2D uWaterTex;
-  float height(vec2 p) {
-    return texture2D(uWaterTex, p * 0.42 + uTime * vec2(0.016, 0.011)).g * 0.6
-      + texture2D(uWaterTex, p * 0.93 - uTime * vec2(0.013, 0.019)).g * 0.4;
-  }
-  void main() {
-    vec2 p = vWorld.xz;
-    const float e = 0.02;
-    vec2 micro = vec2(height(p + vec2(e, 0.0)) - height(p - vec2(e, 0.0)), height(p + vec2(0.0, e)) - height(p - vec2(0.0, e)));
-    vec3 n = normalize(vec3(-vSlope.x - micro.x * 1.5, 1.0, -vSlope.y - micro.y * 1.5));
-    vec3 view = normalize(cameraPosition - vWorld);
-    float light = min(texture2D(uWaterTex, p * 0.5 + n.xz * 0.5 + uTime * vec2(0.014, 0.01)).r,
-      texture2D(uWaterTex, p * 0.67 - n.xz * 0.4 - uTime * vec2(0.012, 0.017)).r);
-    float spark = smoothstep(0.42, 0.9, light) * uSparkle + vRing * 0.55;
-    vec3 color;
-    float alpha;
-    if (gl_FrontFacing) { // 从水面上方看：近处清澈，越斜越像镜面
-      float fres = pow(1.0 - clamp(dot(view, n), 0.0, 1.0), 3.0);
-      vec3 sky = mix(vec3(0.93, 0.98, 0.96), vec3(0.2, 0.34, 0.45), uNight);
-      color = mix(uShallow, sky, 0.25 + fres * 0.6) + uKey * spark * 0.4;
-      alpha = clamp(0.12 + fres * 0.5 + spark * 0.32, 0.0, 0.9);
-    } else { // 从水下看：全反射，水面是一整片会晃动的银镜
-      vec3 down = reflect(-view, -n);
-      float open = smoothstep(0.05, 0.42, abs(view.y)); // 越贴着水面望过去，波纹挤得越密：远处收淡，免得碎成横条
-      float tilt = smoothstep(0.0, 1.0, 0.5 + down.y * 0.7 + (n.x + n.z) * mix(0.55, 1.5, open));
-      color = mix(uDeep * 1.2, uShallow * 1.04, mix(0.42, tilt, 0.45 + 0.55 * open)) + uKey * spark * mix(0.2, 0.55, open);
-      alpha = 0.97;
-    }
-    gl_FragColor = vec4(color, alpha);
-    #include <colorspace_fragment>
-  }
-`;
-
-const SHAFT_FRAG = `
-  varying vec3 vWorld;
-  uniform float uTime;
-  uniform float uStrength;
-  uniform float uTop;
-  uniform float uSeed;
-  uniform vec2 uSun;
-  uniform vec3 uTint;
-  uniform sampler2D uWaterTex;
-  void main() {
-    float depth = max(0.0, uTop - vWorld.y);
-    // 顺着阳光的斜度往回找到它穿过水面的位置，光柱就和沙面上的光网、影子同一个方向
-    float x = vWorld.x + uSun.x * depth;
-    float a = texture2D(uWaterTex, vec2(x * 0.19 + uTime * 0.0036, uSeed)).r;
-    float b = texture2D(uWaterTex, vec2(x * 0.127 - uTime * 0.0027, uSeed + 0.37)).r;
-    float beam = smoothstep(0.34, 0.95, a * 0.55 + b * 0.55);
-    beam *= beam;
-    float fade = exp(-depth * 0.5) * smoothstep(0.0, 0.25, depth) * smoothstep(0.02, 0.6, vWorld.y);
-    float edge = smoothstep(2.42, 1.7, abs(vWorld.x));
-    gl_FragColor = vec4(uTint, beam * fade * edge * uStrength);
-    #include <colorspace_fragment>
-  }
-`;
-
-const PLAIN_VERT = `
-  varying vec3 vWorld;
-  void main() {
-    vec4 world = modelMatrix * vec4(position, 1.0);
-    vWorld = world.xyz;
-    gl_Position = projectionMatrix * viewMatrix * world;
-  }
-`;
-
-const SIDE_FRAG = `
-  varying vec3 vWorld;
-  uniform vec2 uTank;
-  uniform vec3 uDeep;
-  uniform vec3 uShallow;
-  void main() {
-    // 从正面看，侧玻璃会全反射：看到的仍是水，而不是外面的房间
-    vec3 water = mix(uDeep, uShallow, smoothstep(0.0, uTank.x, vWorld.y));
-    float near = smoothstep(-uTank.y, uTank.y, vWorld.z);
-    gl_FragColor = vec4(water * mix(0.9, 1.06, near), mix(0.98, 0.74, near));
-    #include <colorspace_fragment>
-  }
-`;
-
-// 浮游微粒：位置全在着色器里算，不再每帧改写并上传缓冲区。夜里会像夜光藻一样微微明灭。
-const MOTE_VERT = `
-  attribute float aSeed;
-  uniform float uTime;
-  uniform float uTop;
-  uniform float uHalf;
-  uniform float uPixel;
-  uniform float uNight;
-  varying float vGlow;
-  void main() {
-    vec3 p = position;
-    float a = fract(aSeed * 7.13), b = fract(aSeed * 3.71);
-    p.y = 0.12 + mod(p.y + uTime * (0.006 + 0.012 * a), uTop - 0.2);
-    p.x = clamp(p.x + sin(uTime * 0.19 + aSeed * 40.0) * 0.12 + sin(uTime * 0.061 + aSeed * 11.0) * 0.2, -uHalf, uHalf);
-    p.z += cos(uTime * 0.16 + aSeed * 23.0) * 0.1;
-    vec4 view = modelViewMatrix * vec4(p, 1.0);
-    vGlow = mix(0.3 + 0.35 * b, pow(0.5 + 0.5 * sin(uTime * (0.35 + a * 0.6) + aSeed * 60.0), 3.0) * step(0.45, b), uNight);
-    gl_PointSize = mix(0.011 + 0.012 * a, 0.02 + 0.022 * a, uNight) * uPixel / -view.z;
-    gl_Position = projectionMatrix * view;
-  }
-`;
-const MOTE_FRAG = `
-  uniform vec3 uTint;
-  varying float vGlow;
-  void main() {
-    float d = length(gl_PointCoord - 0.5);
-    gl_FragColor = vec4(uTint, vGlow * smoothstep(0.5, 0.06, d));
-    #include <colorspace_fragment>
-  }
-`;
-
-const BUBBLE_VERT = `
-  attribute vec3 aBorn; // 出生时刻, 半径, 种子
-  uniform float uTime;
-  uniform float uTop;
-  uniform float uPixel;
-  varying float vAlive;
-  void main() {
-    float age = uTime - aBorn.x;
-    vec3 p = position;
-    p.y += age * (0.26 + aBorn.y * 7.0) * smoothstep(0.0, 0.5, age + 0.15);
-    p.x += sin(age * (3.4 + aBorn.z * 2.0) + aBorn.z * 40.0) * 0.02 * min(1.0, age * 2.0);
-    p.z += cos(age * (2.9 + aBorn.z * 2.0) + aBorn.z * 17.0) * 0.016 * min(1.0, age * 2.0);
-    vAlive = step(0.0, age) * step(aBorn.x, 1.0e8) * step(p.y, uTop - 0.01) * min(1.0, age * 5.0);
-    vec4 view = modelViewMatrix * vec4(p, 1.0);
-    gl_PointSize = vAlive > 0.0 ? aBorn.y * 2.0 * uPixel / -view.z : 0.0;
-    gl_Position = vAlive > 0.0 ? projectionMatrix * view : vec4(2.0, 2.0, 2.0, 1.0);
-  }
-`;
-const BUBBLE_FRAG = `
-  uniform vec3 uTint;
-  varying float vAlive;
-  void main() {
-    vec2 q = gl_PointCoord - 0.5;
-    float d = length(q);
-    float rim = smoothstep(0.5, 0.43, d) * smoothstep(0.24, 0.46, d);
-    float glint = smoothstep(0.15, 0.02, length(q - vec2(-0.15, -0.17)));
-    gl_FragColor = vec4(mix(uTint, vec3(1.0), glint), (rim * 0.62 + glint * 0.95 + smoothstep(0.5, 0.42, d) * 0.07) * vAlive);
-    #include <colorspace_fragment>
-  }
-`;
 
 const BUBBLES = 56;
 const LAP = 4 * 3600;
@@ -341,32 +78,27 @@ export function rewindClock(elapsed, ripples, born) {
   return elapsed - LAP;
 }
 
-/** 沙床：带厚度的剖面，从侧面和正面玻璃都能看到分层，而不是一张漂着的皮。 */
+/** 沙床：比鱼缸宽，两侧一直铺进水色里；前沿留一条剖面，手机上缩小看整缸时才看得到。 */
 function sandGeometry() {
-  const cols = 60, rows = 30;
-  const top = new THREE.PlaneGeometry(TANK.width, TANK.depth, cols, rows);
+  const cols = 104, rows = 32, depth = TANK.front - BACK, stride = cols + 1;
+  const top = new THREE.PlaneGeometry(REACH * 2, depth, cols, rows);
   top.rotateX(-Math.PI / 2);
+  top.translate(0, 0, (TANK.front + BACK) / 2);
   const source = top.getAttribute('position');
   const positions = [], colors = [], indices = [...top.index.array];
   const light = new THREE.Color(SAND_COLORS.light), dark = new THREE.Color(SAND_COLORS.shade), soil = new THREE.Color(SAND_COLORS.soil), color = new THREE.Color();
   for (let i = 0; i < source.count; i += 1) {
     const x = source.getX(i), z = source.getZ(i);
     positions.push(x, sandHeightAt(x, z), z);
-    color.copy(light).lerp(dark, sandShadeAt(x / TANK.width + 0.5, z / TANK.depth + 0.5));
+    color.copy(light).lerp(dark, sandShadeAt(x / TANK.width + 0.5, (z - BACK) / depth));
     colors.push(color.r, color.g, color.b);
   }
-  const edge = [];
-  const stride = cols + 1;
-  for (let i = 0; i <= cols; i += 1) edge.push(rows * stride + i);                        // 前沿
-  for (let j = rows - 1; j >= 0; j -= 1) edge.push(j * stride + cols);                     // 右
-  for (let i = cols - 1; i >= 0; i -= 1) edge.push(i);                                     // 后
-  for (let j = 1; j <= rows; j += 1) edge.push(j * stride);                                // 左
   let previous = -1;
-  for (const index of edge) {
-    const x = positions[index * 3], y = positions[index * 3 + 1], z = positions[index * 3 + 2], base = positions.length / 3;
-    positions.push(x, y, z, x, -0.04, z); // 与缸底基材的上沿平齐，不重叠、不闪烁
-    color.copy(dark).lerp(soil, 0.35); colors.push(color.r, color.g, color.b);
-    colors.push(soil.r, soil.g, soil.b);
+  for (let i = 0; i <= cols; i += 1) {
+    const at = (rows * stride + i) * 3, base = positions.length / 3;
+    positions.push(positions[at], positions[at + 1], positions[at + 2], positions[at], -0.1, positions[at + 2]);
+    color.copy(dark).lerp(soil, 0.3);
+    colors.push(color.r, color.g, color.b, soil.r, soil.g, soil.b);
     if (previous >= 0) indices.push(previous, previous + 1, base + 1, previous, base + 1, base);
     previous = base;
   }
@@ -383,24 +115,14 @@ function sandGeometry() {
  * 建场景。返回的对象由 view3d 持有；dispose() 必须能释放全部 GPU 资源，
  * 因为用户可能在 2D/3D 之间反复切换（要求：切换后内存不能持续上涨）。
  */
-export function createTankScene({ canvas, quality = 'high', reduceMotion = false, effectsLevel, powerPreference = 'default' }) {
-  const geometryQuality = quality === 'low' ? 'low' : 'high';
-  const settings = QUALITY[geometryQuality];
-  let currentEffectsLevel = Number.isInteger(effectsLevel)
-    ? Math.max(0, Math.min(2, effectsLevel))
-    : geometryQuality === 'low' ? 0 : 2;
-  let rendererWidth = 0;
-  let rendererHeight = 0;
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: settings.antialias,
-    alpha: false,
-    powerPreference,
-    preserveDrawingBuffer: false
-  });
+export function createTankScene({ canvas, quality = 'high', reduceMotion = false, effectsLevel, powerPreference = 'default', air = 52, onSurface }) {
+  const settings = QUALITY[quality === 'low' ? 'low' : 'high'];
+  let currentEffectsLevel = Number.isInteger(effectsLevel) ? clamp(effectsLevel, 0, 2) : quality === 'low' ? 0 : 2;
+  let rendererWidth = 0, rendererHeight = 0, airHeight = air;
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: settings.antialias, alpha: false, powerPreference, preserveDrawingBuffer: false });
   renderer.setPixelRatio(pixelRatioFor(currentEffectsLevel, canvas.clientWidth || 800, canvas.clientHeight || 480, window.devicePixelRatio || 1));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  // ACES 会把鲜亮的体素颜色压灰；Neutral 保留原色，只收高光。
+  // ACES 会把鲜亮的像素颜色压灰；Neutral 保留原色，只收高光。
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = DAY.exposure;
   renderer.shadowMap.enabled = currentEffectsLevel > 0;
@@ -408,97 +130,83 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   renderer.shadowMap.autoUpdate = false; // 由 update() 决定何时重画影子
 
   const scene = new THREE.Scene();
-  scene.background = DAY.bg.clone();
-
-  const camera = new THREE.PerspectiveCamera(DEFAULT_VIEW.fov, 1, 0.1, 80);
-  camera.position.set(0, 1.5, 5.1);
+  scene.background = new THREE.Color(roomColor('default', 0));
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.5, 40);
+  const rig = createRig({ reduceMotion, onSurface });
 
   // ---------------------------------------------------------------- 灯光
   const hemi = new THREE.HemisphereLight(DAY.hemiSky.getHex(), DAY.hemiGround.getHex(), DAY.hemiIntensity);
   scene.add(hemi);
-
   const key = new THREE.DirectionalLight(DAY.key.getHex(), DAY.keyIntensity);
-  key.position.set(1.4, 6.2, 3.0);
+  key.position.set(-1.7, 7.2, 2.7);
   key.castShadow = currentEffectsLevel > 0;
-  key.shadow.mapSize.set(currentEffectsLevel === 2 ? 2048 : 1024, currentEffectsLevel === 2 ? 2048 : 1024);
-  key.shadow.camera.left = -3.0;
-  key.shadow.camera.right = 3.0;
-  key.shadow.camera.top = 2.3;
-  key.shadow.camera.bottom = -1.5;
-  key.shadow.camera.near = 3;
-  key.shadow.camera.far = 9.5;
+  key.shadow.mapSize.setScalar(currentEffectsLevel === 2 ? 2048 : 1024);
   key.shadow.bias = -0.0008;
   key.shadow.normalBias = 0.012;
-  key.shadow.radius = 3;
+  key.shadow.radius = 4;
   scene.add(key);
-
   const fill = new THREE.DirectionalLight(DAY.fill.getHex(), DAY.fillIntensity);
-  fill.position.set(-3.2, 2.0, 3.6);
+  fill.position.set(3.0, 1.8, 4.2);
   scene.add(fill);
-
   // 从后上方勾一道边，让鱼从背景里「站」出来
   const rim = new THREE.DirectionalLight(DAY.rim.getHex(), DAY.rimIntensity);
-  rim.position.set(-0.8, 3.2, -3.4);
+  rim.position.set(0.6, 3.4, -3.4);
   scene.add(rim);
 
-  // ---------------------------------------------------------------- 缸体
+  /** 影子的取景框刚好包住这缸水：水深变了就重新量一次。 */
+  let shadowLevel = 0;
+  function fitShadow(level) {
+    if (Math.abs(level - shadowLevel) < 0.12) return;
+    shadowLevel = level;
+    const cam = key.shadow.camera;
+    const view = new THREE.Matrix4().lookAt(key.position, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)).setPosition(key.position).invert();
+    const box = new THREE.Box3(), corner = new THREE.Vector3();
+    for (const x of [-TANK.width / 2 - 0.1, TANK.width / 2 + 0.1]) for (const y of [-0.05, level]) for (const z of [BACK, TANK.front]) box.expandByPoint(corner.set(x, y, z).applyMatrix4(view));
+    cam.left = box.min.x; cam.right = box.max.x; cam.bottom = box.min.y; cam.top = box.max.y;
+    cam.near = Math.max(0.1, -box.max.z - 0.3); cam.far = -box.min.z + 0.4;
+    cam.updateProjectionMatrix();
+  }
+
+  // ---------------------------------------------------------------- 水与背板
   const tankGroup = new THREE.Group();
   scene.add(tankGroup);
-  const waterBody = createWater({ waterY: TANK.waterY, frontZ: TANK.depth / 2, level: currentEffectsLevel });
+  const waterBody = createWater({ waterY: rig.fit.level, frontZ: TANK.front, level: currentEffectsLevel });
   waterBody.uniforms.uSun.value.set(key.position.x / key.position.y, key.position.z / key.position.y);
 
   const backdropSurface = createBackdropSurface();
-  const wallMat = submerge(new THREE.MeshBasicMaterial({
-    map: backdropSurface.texture, color: DAY.wall, toneMapped: false
-  }), waterBody, { key: 'wall', lit: false });
-  // 背景板比水体略宽、并插进沙里：转角和沙面后沿不再漏出一道白缝。
-  const wallMargin = GLASS_THICKNESS + 0.04;
-  const wallGeo = new THREE.PlaneGeometry(TANK.width + wallMargin * 2, TANK.height + 0.12);
+  // 光柱：最远的一层直接画在背板上，近处的一层隔着水叠在鱼和造景前后。
+  const beam = { uBeamTime: { value: 0 }, uBeamPower: { value: 0.1 }, uBeamTint: { value: DAY.caustic.clone() } };
+  const wallMat = submerge(new THREE.MeshBasicMaterial({ map: backdropSurface.texture, color: DAY.wall, toneMapped: false, dithering: true }), waterBody, {
+    key: 'wall', lit: false, uniforms: beam, fragmentPars: `uniform float uBeamTime; uniform float uBeamPower; uniform vec3 uBeamTint; ${BEAM}`,
+    glow: 'gl_FragColor.rgb += linearToOutputTexel( vec4( uBeamTint, 1.0 ) ).rgb * mofishBeam( vMofishWorld, 0.13, uBeamTime ) * mofishBeamFade( vMofishWorld ) * uBeamPower;'
+  });
+  const wallGeo = new THREE.PlaneGeometry(1, 1);
   const wallUv = wallGeo.getAttribute('uv');
-  for (let i = 0; i < wallUv.count; i += 1) {
-    wallUv.setXY(i, wallUv.getX(i) * (1 + wallMargin * 2 / TANK.width) - wallMargin / TANK.width,
-      wallUv.getY(i) * (1 + 0.12 / TANK.height) - 0.12 / TANK.height);
-  }
+  // 背板比水面更高：从水下斜着望上去，水面尽头接着的仍是同一片亮光
+  for (let i = 0; i < wallUv.count; i += 1) wallUv.setXY(i, (wallUv.getX(i) - 0.5) * (REACH * 2 / PHOTO_WIDTH) + 0.5, wallUv.getY(i) * OVERHEAD);
   const backWall = new THREE.Mesh(wallGeo, wallMat);
-  backWall.position.set(0, TANK.height / 2 - 0.06, -TANK.depth / 2 - GLASS_THICKNESS - 0.012);
+  backWall.position.z = BACK - 0.01;
   tankGroup.add(backWall);
 
-  const sideMat = new THREE.ShaderMaterial({
-    vertexShader: PLAIN_VERT, fragmentShader: SIDE_FRAG, transparent: true, depthWrite: false,
-    uniforms: { uTank: { value: new THREE.Vector2(TANK.waterY, TANK.depth / 2) }, uDeep: waterBody.uniforms.uDeep, uShallow: waterBody.uniforms.uShallow }
-  });
-  const sideGeo = new THREE.PlaneGeometry(TANK.depth + wallMargin, TANK.waterY + 0.06);
-  for (const sign of [-1, 1]) {
-    const side = new THREE.Mesh(sideGeo, sideMat);
-    side.position.set(sign * TANK.width / 2, TANK.waterY / 2 - 0.03, -wallMargin / 2);
-    side.rotation.y = -sign * Math.PI / 2;
-    side.renderOrder = -1;
-    tankGroup.add(side);
-  }
-
-  const contactTexture = contactShadowTexture();
-  const contact = new THREE.Mesh(new THREE.PlaneGeometry(TANK.width + 1.5, TANK.depth + 1.5),
-    new THREE.MeshBasicMaterial({ map: contactTexture, transparent: true, opacity: 0.5, depthWrite: false, toneMapped: false }));
-  contact.rotation.x = -Math.PI / 2;
-  contact.position.y = -SUBSTRATE_DEPTH - GLASS_THICKNESS - 0.04;
-  contact.renderOrder = -2;
-  tankGroup.add(contact);
-
-  // 沙面：轻微起伏与缓坡，顶点色做深浅过渡，着色器补上细沙颗粒，接收阴影与光网。
+  // 沙面：轻微起伏与缓坡，顶点色做深浅过渡，着色器补上细沙颗粒；越远越融进水色，看不到硬邦邦的墙根。
   const { geometry: sandGeo, topCount } = sandGeometry();
   const sandPos = sandGeo.getAttribute('position');
+  const horizon = { value: new THREE.Color('#a9cdd2') };
   const sand = new THREE.Mesh(sandGeo, submerge(new THREE.MeshStandardMaterial({
-    color: DAY.sand, vertexColors: true, roughness: 0.96, metalness: 0
+    color: DAY.sand, vertexColors: true, roughness: 0.98, metalness: 0, dithering: true
   }), waterBody, {
-    key: 'sand', caustic: 1.25,
+    key: 'sand', caustic: 0.5, uniforms: { uHorizon: horizon }, fragmentPars: 'uniform vec3 uHorizon;',
     albedo: `
-      float mofishGrain = texture2D(uWaterTex, vMofishLocal.xz * 1.9).g + texture2D(uWaterTex, vMofishLocal.xz * 6.3 + 0.37).g;
-      float mofishSpeck = texture2D(uWaterTex, vMofishLocal.xz * 11.7 + 0.13).g;
-      diffuseColor.rgb *= 0.82 + 0.18 * mofishGrain;
-      diffuseColor.rgb *= 1.0 - 0.2 * smoothstep(0.6, 0.74, mofishSpeck) + 0.1 * smoothstep(0.42, 0.3, mofishSpeck);`
+      float mofishGrain = texture2D(uWaterTex, vMofishLocal.xz * 1.3).g + texture2D(uWaterTex, vMofishLocal.xz * 5.1 + 0.37).g;
+      float mofishSpeck = texture2D(uWaterTex, vMofishLocal.xz * 13.7 + 0.13).g;
+      diffuseColor.rgb *= 0.9 + 0.1 * mofishGrain;
+      diffuseColor.rgb *= 1.0 - 0.13 * smoothstep(0.58, 0.72, mofishSpeck) + 0.06 * smoothstep(0.42, 0.3, mofishSpeck);`,
+    finish: `
+      float mofishFar = smoothstep( -0.05, ${BACK.toFixed(2)}, vMofishWorld.z );
+      float mofishWide = smoothstep( 2.5, 4.2, abs( vMofishWorld.x ) );
+      gl_FragColor.rgb = mix( gl_FragColor.rgb, uHorizon, max( mofishFar * mofishFar * 0.82, mofishWide * 0.7 ) );`
   }));
   sand.receiveShadow = currentEffectsLevel > 0;
-  sand.position.set(0, TANK.sandY, 0);
   sand.userData.kind = 'sand';
   tankGroup.add(sand);
 
@@ -512,102 +220,93 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     for (const node of nodes) {
       const { position, scale } = node.group;
       const { min, max } = node.group.userData.geometry.boundingBox;
-      const radius = THREE.MathUtils.clamp((max.x-min.x + max.z-min.z)*.3*scale.x, .13, .52);
-      footprints.push([position.x, position.z, radius]);
+      footprints.push([position.x, position.z, clamp((max.x - min.x + max.z - min.z) * 0.3 * scale.x, 0.13, 0.52)]);
     }
     const signature = JSON.stringify(footprints);
     if (previousFootprints === signature) return;
     previousFootprints = signature;
     const shade = new Float32Array(topCount);
-    for (const [cx,cz,r] of footprints) {
-      for (let i=0; i<topCount; i++) {
-        const dx=sandPos.getX(i)-cx, dz=sandPos.getZ(i)-cz;
-        const weight=1-(dx*dx+dz*dz)/(r*r*1.8);
-        if (weight>0) shade[i]=Math.max(shade[i],weight*weight);
+    for (const [cx, cz, r] of footprints) {
+      for (let i = 0; i < topCount; i += 1) {
+        const dx = sandPos.getX(i) - cx, dz = sandPos.getZ(i) - cz;
+        const weight = 1 - (dx * dx + dz * dz) / (r * r * 1.8);
+        if (weight > 0) shade[i] = Math.max(shade[i], weight * weight);
       }
     }
-    for (let i=0; i<shade.length; i++) {
-      const k=1-.44*shade[i];
-      sandAttribute.setXYZ(i,sandColors[i*3]*k,sandColors[i*3+1]*k,sandColors[i*3+2]*k);
+    for (let i = 0; i < shade.length; i += 1) {
+      const k = 1 - 0.5 * shade[i];
+      sandAttribute.setXYZ(i, sandColors[i * 3] * k, sandColors[i * 3 + 1] * k, sandColors[i * 3 + 2] * k);
     }
     sandAttribute.needsUpdate = true;
   }
 
   // 沙面碎卵石：固定种子，刷新/切换画质都保持同一批（不进入存档，也不影响操作）
-  let pebbles = null;
-  {
+  const pebbles = (() => {
     let seed = 90210;
     const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    const count = settings.caustics ? 78 : 30;
-    const geo = new THREE.DodecahedronGeometry(0.026, 0);
-    const mat = submerge(new THREE.MeshStandardMaterial({ color: DAY.pebbles, roughness: 0.92, metalness: 0, flatShading: true }), waterBody, { key: 'pebble' });
-    pebbles = new THREE.InstancedMesh(geo, mat, count);
+    const count = settings.caustics ? 64 : 26;
+    const mat = submerge(new THREE.MeshStandardMaterial({ color: DAY.pebbles, roughness: 0.92, metalness: 0 }), waterBody, { key: 'pebble' });
+    const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.02, 1), mat, count);
     const dummy = new THREE.Object3D(), tone = new THREE.Color();
-    for (let i = 0; i < count; i += 1) {
-      // 成小堆散落，而不是均匀撒开
-      const cluster = i % 6 === 0 || i < 6;
-      const px = (rnd() - 0.5) * TANK.width * 0.94, pz = (rnd() - 0.5) * TANK.depth * 0.9;
-      if (cluster || !dummy.userData.x) { dummy.userData.x = px; dummy.userData.z = pz; }
-      const x = THREE.MathUtils.clamp(cluster ? px : dummy.userData.x + (rnd() - 0.5) * 0.46, -TANK.width / 2 + 0.06, TANK.width / 2 - 0.06);
-      const z = THREE.MathUtils.clamp(cluster ? pz : dummy.userData.z + (rnd() - 0.5) * 0.3, -TANK.depth / 2 + 0.06, TANK.depth / 2 - 0.06);
-      dummy.position.set(x, sandHeightAt(x, z) + 0.004, z);
+    let cx = 0, cz = 0;
+    for (let i = 0; i < count; i += 1) { // 成小堆散落，而不是均匀撒开
+      const lead = i % 7 === 0;
+      const px = (rnd() - 0.5) * TANK.width * 1.1, pz = (rnd() - 0.5) * TANK.depth * 0.86;
+      if (lead) { cx = px; cz = pz; }
+      const x = lead ? px : cx + (rnd() - 0.5) * 0.4;
+      const z = clamp(lead ? pz : cz + (rnd() - 0.5) * 0.26, BACK + 0.1, TANK.front - 0.08);
+      dummy.position.set(x, sandHeightAt(x, z) + 0.002, z);
       dummy.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
-      const s2 = (cluster ? 0.8 : 0.36) + rnd() * 0.7;
-      dummy.scale.set(s2, s2 * (0.45 + rnd() * 0.35), s2);
+      const s = (lead ? 0.8 : 0.32) + rnd() * 0.6;
+      dummy.scale.set(s, s * (0.5 + rnd() * 0.3), s);
       dummy.updateMatrix();
-      pebbles.setMatrixAt(i, dummy.matrix);
-      pebbles.setColorAt(i, tone.setHSL(0.08 + rnd() * 0.05, 0.08 + rnd() * 0.16, 0.62 + rnd() * 0.34));
+      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.setColorAt(i, tone.setHSL(0.08 + rnd() * 0.05, 0.05 + rnd() * 0.12, 0.55 + rnd() * 0.34));
     }
-    pebbles.receiveShadow = currentEffectsLevel > 0;
-    pebbles.instanceMatrix.needsUpdate = true;
-    tankGroup.add(pebbles);
-  }
+    mesh.receiveShadow = currentEffectsLevel > 0;
+    mesh.instanceMatrix.needsUpdate = true;
+    return mesh;
+  })();
+  tankGroup.add(pebbles);
 
   // 水面
-  const waterGeo = new THREE.PlaneGeometry(TANK.width, TANK.depth, 56, 26);
+  const waterGeo = new THREE.PlaneGeometry(REACH * 2, TANK.front - BACK, 84, 26);
   waterGeo.rotateX(-Math.PI / 2);
+  waterGeo.translate(0, 0, (TANK.front + BACK) / 2);
   const waterMat = new THREE.ShaderMaterial({
     vertexShader: SURFACE_VERT, fragmentShader: SURFACE_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
     uniforms: {
-      uTime: { value: 0 }, uNight: { value: 0 }, uSparkle: { value: 1 },
+      uTime: { value: 0 }, uSparkle: { value: 1 }, uTank: waterBody.uniforms.uTank,
       uMotion: { value: reduceMotion ? 0.15 : 1 },
-      uKey: { value: DAY.key.clone() }, uDeep: waterBody.uniforms.uDeep, uShallow: waterBody.uniforms.uShallow, uWaterTex: waterBody.uniforms.uWaterTex,
+      uKey: { value: DAY.key.clone() }, uSheen: { value: new THREE.Color('#ffffff') }, uShallow: waterBody.uniforms.uShallow, uWaterTex: waterBody.uniforms.uWaterTex,
       uRipples: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, -100, 0)) }
     }
   });
   const water = new THREE.Mesh(waterGeo, waterMat);
-  water.position.set(0, TANK.waterY, 0);
   water.renderOrder = 3;
   tankGroup.add(water);
 
-  // 光柱：几层随深度错开的柔光，和沙面光网来自同一束阳光。
-  const shafts = [];
-  const shaftGeo = new THREE.PlaneGeometry(TANK.width, TANK.waterY);
-  const shaftTint = { value: DAY.caustic.clone() }, shaftStrength = { value: 0.15 }, shaftTime = { value: 0 };
-  [[-0.82, 0.13], [-0.18, 0.46], [0.46, 0.79]].forEach(([z, seed], i) => {
-    const mesh = new THREE.Mesh(shaftGeo, new THREE.ShaderMaterial({
-      vertexShader: PLAIN_VERT, fragmentShader: SHAFT_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uTime: shaftTime, uStrength: shaftStrength, uTint: shaftTint, uTop: { value: TANK.waterY }, uSeed: { value: seed }, uSun: waterBody.uniforms.uSun, uWaterTex: waterBody.uniforms.uWaterTex }
-    }));
-    mesh.position.set(0, TANK.waterY / 2, z);
-    mesh.renderOrder = 4 + i * 0.1;
-    mesh.visible = currentEffectsLevel > 0;
-    shafts.push(mesh);
-    tankGroup.add(mesh);
-  });
+  const { uTank, uSun, uWaterTex } = waterBody.uniforms;
+  const shafts = new THREE.Mesh(new THREE.PlaneGeometry(REACH * 2, 1), new THREE.ShaderMaterial({
+    vertexShader: PLAIN_VERT, fragmentShader: SHAFT_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { ...beam, uTank, uSun, uWaterTex }
+  }));
+  shafts.position.z = 0.25;
+  shafts.renderOrder = 4;
+  shafts.visible = currentEffectsLevel > 0;
+  tankGroup.add(shafts);
 
-  const glassTank = createGlassTank(TANK, { quality: geometryQuality });
-  const glass = glassTank.group;
-  tankGroup.add(glass);
+  const pane = createPane({ reduceMotion });
+  tankGroup.add(pane.group);
 
   // ---------------------------------------------------------------- 微粒与气泡
-  const pixelSize = { value: 600 };
+  const pixelSize = { value: 600 }, surfaceAt = { value: rig.fit.level };
   const moteCount = (level) => level === 0 ? QUALITY.low.motes : QUALITY.high.motes;
   const moteGeo = new THREE.BufferGeometry();
   {
     const positions = [], seeds = [];
     for (let i = 0; i < QUALITY.high.motes; i += 1) {
-      positions.push((Math.random() - 0.5) * TANK.width * 0.94, Math.random() * TANK.waterY, (Math.random() - 0.5) * TANK.depth * 0.82);
+      positions.push((Math.random() - 0.5) * TANK.width * 1.2, Math.random() * 4, (Math.random() - 0.5) * TANK.depth * 0.86);
       seeds.push(Math.random());
     }
     moteGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -616,10 +315,11 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   }
   const moteMat = new THREE.ShaderMaterial({
     vertexShader: MOTE_VERT, fragmentShader: MOTE_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uTime: { value: 0 }, uTop: { value: TANK.waterY }, uHalf: { value: TANK.width / 2 - 0.05 }, uPixel: pixelSize, uNight: { value: 0 }, uTint: { value: DAY.mote.clone() } }
+    uniforms: { uTime: { value: 0 }, uTop: surfaceAt, uHalf: { value: TANK.width * 0.62 }, uPixel: pixelSize, uNight: { value: 0 }, uTint: { value: DAY.mote.clone() } }
   });
   const motes = new THREE.Points(moteGeo, moteMat);
   motes.frustumCulled = false;
+  motes.renderOrder = 5;
   tankGroup.add(motes);
 
   const bubbleGeo = new THREE.BufferGeometry();
@@ -627,60 +327,38 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   bubbleGeo.setAttribute('aBorn', new THREE.BufferAttribute(new Float32Array(BUBBLES * 3).fill(1e9), 3).setUsage(THREE.DynamicDrawUsage));
   const bubbleMat = new THREE.ShaderMaterial({
     vertexShader: BUBBLE_VERT, fragmentShader: BUBBLE_FRAG, transparent: true, depthWrite: false,
-    uniforms: { uTime: { value: 0 }, uTop: { value: TANK.waterY }, uPixel: pixelSize, uTint: { value: new THREE.Color('#eafff8') } }
+    uniforms: { uTime: { value: 0 }, uTop: surfaceAt, uPixel: pixelSize, uTint: { value: new THREE.Color('#f4ffff') } }
   });
   const bubbles = new THREE.Points(bubbleGeo, bubbleMat);
   bubbles.frustumCulled = false;
   bubbles.renderOrder = 5;
   tankGroup.add(bubbles);
   let bubbleCursor = 0;
-  function addBubbles(x, y, z, count = 1, spread = 0.04) {
+  function addBubbles(x, y, z, count = 1, spread = 0.03) {
     const at = bubbleGeo.getAttribute('position'), born = bubbleGeo.getAttribute('aBorn');
     for (let i = 0; i < count; i += 1) {
       at.setXYZ(bubbleCursor, x + (Math.random() - 0.5) * spread, y, z + (Math.random() - 0.5) * spread);
-      born.setXYZ(bubbleCursor, elapsed + i * (0.08 + Math.random() * 0.16), 0.007 + Math.random() * 0.012, Math.random());
+      born.setXYZ(bubbleCursor, elapsed + i * (0.08 + Math.random() * 0.16), 0.004 + Math.random() * 0.007, Math.random());
       bubbleCursor = (bubbleCursor + 1) % BUBBLES;
     }
     at.needsUpdate = born.needsUpdate = true;
   }
 
-  // ---------------------------------------------------------------- 相机控制
-  const cameraState = { yaw: DEFAULT_VIEW.yaw, pitch: DEFAULT_VIEW.pitch, distance: DEFAULT_VIEW.distance, target: new THREE.Vector3(0, DEFAULT_VIEW.targetY, 0) };
-  // 画面用的是缓动后的镜头；cameraState 是玩家给出的目标，松手后还有一小段自然的收尾。
-  const shown = { yaw: cameraState.yaw, pitch: cameraState.pitch, distance: cameraState.distance };
-  let fitScale = 1;
-  // Independent framing leaves the player's original orbit untouched.
-  let framing='tank', subject=null, subjectSize=0, blend=0, closeZoom=1, pan=0;
-  const centre=new THREE.Vector3(0,1.12,0), aim=new THREE.Vector3();
-  function setFraming(mode, point=null, size=0) {
-    framing=mode;
-    subject=point;
-    subjectSize=size;
-    closeZoom=1; pan=0;
-    if(reduceMotion)blend=mode==='tank'?0:1;
-    applyCamera(0);
-  }
+  // ---------------------------------------------------------------- 状态
   let tint = WATER_TINTS.default;
-  const tintDay = { deep: new THREE.Color(), shallow: new THREE.Color() }, tintNight = { deep: new THREE.Color(), shallow: new THREE.Color() };
+  const shades = { deepDay: new THREE.Color(), shallowDay: new THREE.Color(), deepNight: new THREE.Color(), shallowNight: new THREE.Color(), roomDay: new THREE.Color(), roomNight: new THREE.Color() };
   function applyTint() {
-    tintDay.deep.set(tint.day[0]); tintDay.shallow.set(tint.day[1]);
-    tintNight.deep.set(tint.night[0]); tintNight.shallow.set(tint.night[1]);
+    shades.deepDay.set(tint.day[0]); shades.shallowDay.set(tint.day[1]);
+    shades.deepNight.set(tint.night[0]); shades.shallowNight.set(tint.night[1]);
+    shades.roomDay.set(tint.room[0]); shades.roomNight.set(tint.room[1]);
   }
   applyTint();
-
-  const LIMITS = { yaw: 0.62, pitchMin: 0.02, pitchMax: 0.62, distMin: 3.4, distMax: 6.6 };
-  let night = 0;
-  let nightTarget = 0;
-  let elapsed = 0;
-  let shadowAge = Infinity;
-  let rippleCursor = 0;
+  let night = 0, nightTarget = 0, elapsed = 0, shadowAge = Infinity, rippleCursor = 0, disposed = false, backdropSerial = 0;
   function addRipple(x, z, strength = 0.8) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    waterMat.uniforms.uRipples.value[rippleCursor].set(x, z, elapsed, Math.max(0, Math.min(1, strength)));
+    waterMat.uniforms.uRipples.value[rippleCursor].set(x, z, elapsed, clamp(strength, 0, 1));
     rippleCursor = (rippleCursor + 1) % 8;
   }
-  let disposed = false;
-  let backdropSerial = 0;
 
   function setBackdrop(pref) {
     if (disposed) return;
@@ -689,102 +367,68 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     applyTint();
     applyNight(night);
     const serial = ++backdropSerial;
-    const { canvas: wallCanvas, ctx: wallCtx, texture: wallTexture } = backdropSurface;
-    if (!wallCtx) return;
+    const { canvas: wallCanvas, ctx, texture } = backdropSurface;
+    if (!ctx) return;
     if (next.kind === 'preset') {
-      paintPresetBackdrop(next.presetId, wallCtx, wallCanvas.width, wallCanvas.height);
-      if (next.presetId === 'default') paintDistantGarden(wallCtx, wallCanvas.width, wallCanvas.height);
-      wallTexture.needsUpdate = true;
+      paintPresetBackdrop(next.presetId, ctx, wallCanvas.width, wallCanvas.height);
+      if (next.presetId === 'default') paintDistantGarden(ctx, wallCanvas.width, wallCanvas.height);
+      texture.needsUpdate = true;
       return;
     }
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
       if (disposed || serial !== backdropSerial) return;
-      if (drawCoverImage(wallCtx, img, wallCanvas.width, wallCanvas.height)) {
-        wallTexture.needsUpdate = true;
-      }
+      if (drawCoverImage(ctx, img, wallCanvas.width, wallCanvas.height)) texture.needsUpdate = true;
     };
     img.onerror = () => {
       if (disposed || serial !== backdropSerial) return;
-      paintPresetBackdrop('default', wallCtx, wallCanvas.width, wallCanvas.height);
-      wallTexture.needsUpdate = true;
+      paintPresetBackdrop('default', ctx, wallCanvas.width, wallCanvas.height);
+      texture.needsUpdate = true;
     };
     img.src = next.dataUrl;
   }
 
-  function applyCamera(dt=0) {
-    const ease = dt > 0 && !reduceMotion ? 1 - Math.exp(-dt * 10) : 1;
-    shown.yaw += (cameraState.yaw - shown.yaw) * ease;
-    shown.pitch += (cameraState.pitch - shown.pitch) * ease;
-    shown.distance += (cameraState.distance - shown.distance) * ease;
-    const { yaw, pitch } = shown;
-    const d = shown.distance * fitScale;
-    const x = Math.sin(yaw) * Math.cos(pitch) * d;
-    const y = cameraState.target.y + Math.sin(pitch) * d;
-    const z = Math.cos(yaw) * Math.cos(pitch) * d + DEFAULT_VIEW.offsetZ;
-    const targetBlend=framing==='tank'?0:1;
-    blend=THREE.MathUtils.damp(blend,targetBlend,6,dt);
-    if(Math.abs(blend-targetBlend)<0.002)blend=targetBlend;
-    const follow=framing==='fish'&&subject;
-    // The lens stays in front of the near pane. Portrait crops the sides
-    // rather than fitting a landscape tank into a narrow letterbox.
-    if(framing!=='tank'){
-      const rate=reduceMotion?1:1-Math.exp(-dt*(follow?3.4:2));
-      const narrow = !follow && subject && camera.aspect < .92;
-      const anchorX = follow ? subject.x : narrow ? subject.x * .88 : 0;
-      // 静静看时镜头极缓慢地飘移，前后景错开，水就有了深度；减少动态时保持不动。
-      const driftX = reduceMotion || follow ? 0 : Math.sin(elapsed * .052) * .3, driftY = reduceMotion ? 0 : Math.sin(elapsed * .037 + 1) * .045;
-      centre.x+= (THREE.MathUtils.clamp(anchorX+pan+driftX,-2.1,2.1)-centre.x)*rate;
-      centre.y+= ((follow?THREE.MathUtils.clamp(subject.y,.5,1.95):1.12)+driftY-centre.y)*rate;
-      centre.z+= ((follow?subject.z:0)-centre.z)*rate;
-    }
-    const distance=(follow?Math.max(1.5,subjectSize*1.9,(.6+subjectSize*2.1)/Math.max(.45,camera.aspect)):closeDistance(camera.aspect))*closeZoom;
-    const closeZ=Math.max(1.44,centre.z+distance);
-    camera.position.set(THREE.MathUtils.lerp(x,centre.x,blend),
-      THREE.MathUtils.lerp(y,centre.y+.1,blend),THREE.MathUtils.lerp(z,closeZ,blend));
-    aim.copy(cameraState.target).lerp(centre,blend);
-    camera.lookAt(aim);
-  }
-  applyCamera();
-
-  function orbit(dx, dy) {
-    if(framing!=='tank'){pan=THREE.MathUtils.clamp(pan-dx*3,-1.74,1.74);return;}
-    cameraState.yaw = clamp(cameraState.yaw + dx * 0.85, -LIMITS.yaw, LIMITS.yaw);
-    cameraState.pitch = clamp(cameraState.pitch + dy * 0.6, LIMITS.pitchMin, LIMITS.pitchMax);
-  }
-  function zoom(factor) {
-    if(framing!=='tank'){closeZoom=THREE.MathUtils.clamp(closeZoom*factor,.72,1.22);return;}
-    cameraState.distance = clamp(cameraState.distance * factor, LIMITS.distMin, LIMITS.distMax);
-  }
-  function resetCamera() {
-    cameraState.yaw = DEFAULT_VIEW.yaw;
-    cameraState.pitch = DEFAULT_VIEW.pitch;
-    cameraState.distance = DEFAULT_VIEW.distance;
-    applyCamera();
+  // ---------------------------------------------------------------- 镜头
+  let shownFrame = rig.step(0, 0);
+  function applyFrame(dt = 0) {
+    const frame = shownFrame = rig.step(dt, elapsed);
+    const { eye, level } = frame, { left, right, top, bottom } = frustum(frame, camera.near);
+    camera.position.set(eye.x, eye.y, eye.z);
+    camera.projectionMatrix.makePerspective(left, right, top, bottom, camera.near, camera.far);
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    camera.updateMatrixWorld();
+    pixelSize.value = canvas.height * frame.distance / (frame.top - frame.bottom);
+    waterBody.uniforms.uTank.value.x = level;
+    surfaceAt.value = level;
+    water.position.y = level;
+    backWall.scale.set(REACH * 2, level * OVERHEAD, 1);
+    backWall.position.y = level * OVERHEAD / 2;
+    const lit = Math.min(level, 3.3); // 再深光柱已经淡尽，不必铺到底
+    shafts.scale.y = lit; shafts.position.y = level - lit / 2;
+    pane.layout(frame);
+    fitShadow(level);
   }
 
-  function resize(width, height) {
+  /** nextAir 是工具栏的像素高度：水面就画在它下面。 */
+  function resize(width, height, nextAir = airHeight) {
     if (width < 2 || height < 2) return;
+    airHeight = nextAir;
     rendererWidth = Math.round(width);
     rendererHeight = Math.round(height);
-    camera.aspect = width / height;
-    // Fit every outer corner of the glass at the default view.
-    fitScale = tankFitScale(camera.aspect);
-    applyCamera();
-    camera.updateProjectionMatrix();
+    rig.resize(width, height, airHeight);
     applyResolution();
+    applyFrame(0);
   }
 
   function applyResolution() {
     if (rendererWidth < 2 || rendererHeight < 2) return;
     renderer.setPixelRatio(pixelRatioFor(currentEffectsLevel, rendererWidth, rendererHeight, window.devicePixelRatio || 1));
     renderer.setSize(rendererWidth, rendererHeight, false);
-    pixelSize.value = canvas.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
   }
 
   function setEffectsLevel(level) {
-    const next = Math.max(0, Math.min(2, Math.round(level)));
+    const next = clamp(Math.round(level), 0, 2);
     if (next === currentEffectsLevel) return false;
     currentEffectsLevel = next;
     applyResolution();
@@ -795,79 +439,132 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     const shadowSize = currentEffectsLevel === 2 ? 2048 : 1024;
     if (key.shadow.mapSize.x !== shadowSize) {
       key.shadow.map?.dispose(); key.shadow.map = null;
-      key.shadow.mapSize.set(shadowSize,shadowSize);
+      key.shadow.mapSize.set(shadowSize, shadowSize);
     }
     shadowAge = Infinity;
     sand.receiveShadow = shadows;
     pebbles.receiveShadow = shadows;
-    shafts.forEach((mesh) => { mesh.visible = shadows; });
+    shafts.visible = shadows;
     moteGeo.setDrawRange(0, moteCount(currentEffectsLevel));
     return true;
   }
 
-  function setNight(on) {
-    nightTarget = on ? 1 : 0;
-  }
+  function setNight(on) { nightTarget = on ? 1 : 0; }
 
+  const roomNow = new THREE.Color(), scratch = new THREE.Color();
   function applyNight(value) {
     night = value;
-    const from = DAY;
-    const to = NIGHT;
     const mix = THREE.MathUtils.lerp;
-    scene.background.copy(from.bg).lerp(to.bg, value);
-    hemi.color.copy(from.hemiSky).lerp(to.hemiSky, value);
-    hemi.groundColor.copy(from.hemiGround).lerp(to.hemiGround, value);
-    hemi.intensity = mix(from.hemiIntensity, to.hemiIntensity, value);
-    key.color.copy(from.key).lerp(to.key, value);
-    key.intensity = mix(from.keyIntensity, to.keyIntensity, value);
-    fill.color.copy(from.fill).lerp(to.fill, value);
-    fill.intensity = mix(from.fillIntensity, to.fillIntensity, value);
-    rim.color.copy(from.rim).lerp(to.rim, value);
-    rim.intensity = mix(from.rimIntensity, to.rimIntensity, value);
-    renderer.toneMappingExposure = mix(from.exposure, to.exposure, value);
+    hemi.color.copy(DAY.hemiSky).lerp(NIGHT.hemiSky, value);
+    hemi.groundColor.copy(DAY.hemiGround).lerp(NIGHT.hemiGround, value);
+    hemi.intensity = mix(DAY.hemiIntensity, NIGHT.hemiIntensity, value);
+    key.color.copy(DAY.key).lerp(NIGHT.key, value);
+    key.intensity = mix(DAY.keyIntensity, NIGHT.keyIntensity, value);
+    fill.color.copy(DAY.fill).lerp(NIGHT.fill, value);
+    fill.intensity = mix(DAY.fillIntensity, NIGHT.fillIntensity, value);
+    rim.color.copy(DAY.rim).lerp(NIGHT.rim, value);
+    rim.intensity = mix(DAY.rimIntensity, NIGHT.rimIntensity, value);
+    renderer.toneMappingExposure = mix(DAY.exposure, NIGHT.exposure, value);
     // Reuse preallocated scene colours/uniforms: no canvas redraw, texture
-    // upload or vertex-buffer update. Glass retains its existing lifecycle.
+    // upload or vertex-buffer update.
     const body = waterBody.uniforms;
-    body.uDeep.value.copy(tintDay.deep).lerp(tintNight.deep, value);
-    body.uShallow.value.copy(tintDay.shallow).lerp(tintNight.shallow, value);
-    body.uMurk.value = mix(0.085, 0.13, value);
-    body.uCaustic.value = mix(1, 0.72, value);
-    waterMat.uniforms.uNight.value = value;
+    body.uDeep.value.copy(shades.deepDay).lerp(shades.deepNight, value);
+    body.uShallow.value.copy(shades.shallowDay).lerp(shades.shallowNight, value);
+    body.uMurk.value = mix(0.13, 0.17, value);
+    body.uCaustic.value = mix(1, 0.7, value);
+    horizon.value.copy(body.uDeep.value).lerp(body.uShallow.value, 0.3);
+    // 望上去的那片银光：清水时接近白，深海里跟着暗下来
+    waterMat.uniforms.uSheen.value.set('#ffffff').lerp(shades.shallowDay, 1 - Math.min(1, shades.shallowDay.g * 1.35)).lerp(scratch.copy(shades.shallowNight).multiplyScalar(2.1), value);
     waterMat.uniforms.uSparkle.value = mix(1, 0.5, value);
-    waterMat.uniforms.uKey.value.copy(from.key).lerp(to.key, value);
-    shaftTint.value.copy(from.caustic).lerp(to.caustic, value);
-    shaftStrength.value = mix(0.15, 0.17, value);
-    wallMat.color.copy(from.wall).lerp(to.wall, value);
-    sand.material.color.copy(from.sand).lerp(to.sand, value);
-    pebbles.material.color.copy(from.pebbles).lerp(to.pebbles, value);
-    contact.material.opacity = mix(0.5, 0.78, value);
-    moteMat.uniforms.uTint.value.copy(from.mote).lerp(to.mote, value);
+    waterMat.uniforms.uKey.value.copy(DAY.key).lerp(NIGHT.key, value);
+    beam.uBeamTint.value.copy(DAY.caustic).lerp(NIGHT.caustic, value);
+    wallMat.color.copy(DAY.wall).lerp(NIGHT.wall, value);
+    sand.material.color.copy(DAY.sand).lerp(NIGHT.sand, value);
+    pebbles.material.color.copy(DAY.pebbles).lerp(NIGHT.pebbles, value);
+    moteMat.uniforms.uTint.value.copy(DAY.mote).lerp(NIGHT.mote, value);
     moteMat.uniforms.uNight.value = value;
-    bubbleMat.uniforms.uTint.value.set('#eafff8').lerp(to.mote, value * 0.7);
-    glassTank.setNight(value);
+    bubbleMat.uniforms.uTint.value.set('#f4ffff').lerp(NIGHT.mote, value * 0.7);
+    roomNow.copy(shades.roomDay).lerp(shades.roomNight, value);
+    scene.background.copy(roomNow);
+    pane.setLight({ roomColor: roomNow, glint: scratch.copy(DAY.glint).lerp(NIGHT.glint, value), under: body.uDeep.value, night: value });
   }
   setBackdrop(null);
 
   function update(dt) {
     elapsed = rewindClock(elapsed + dt, waterMat.uniforms.uRipples.value, bubbleGeo.getAttribute('aBorn'));
-    applyCamera(dt);
+    applyFrame(dt);
     if (night !== nightTarget) {
       const step = Math.min(1, dt * 1.6);
       applyNight(night + (nightTarget - night) * step);
       if (Math.abs(nightTarget - night) < 0.01) applyNight(nightTarget);
     }
     const flow = elapsed * (reduceMotion ? 0.3 : 1);
-    // 夜里的水更慢
     waterBody.uniforms.uWaterTime.value = flow;
     waterMat.uniforms.uTime.value = elapsed;
-    shaftTime.value = flow;
+    beam.uBeamTime.value = flow;
     moteMat.uniforms.uTime.value = flow;
     bubbleMat.uniforms.uTime.value = elapsed;
+    pane.setTime(flow);
     // 影子跟着鱼走就够了，不必和画面同频：60 帧时隔帧更新，省掉一半的阴影绘制。
     shadowAge += dt;
     renderer.shadowMap.needsUpdate = currentEffectsLevel > 0 && shadowAge > 0.028;
     if (renderer.shadowMap.needsUpdate) shadowAge = 0;
     renderer.render(scene, camera);
+  }
+
+  /**
+   * 现场画一组小样：借用这块画布的一角逐个画、逐个拷走，最后马上把鱼缸画回来。
+   * 全程在同一个任务里完成，屏幕上看不到中间过程，也不用再开第二个 3D 环境。
+   */
+  function renderTiles(items, make, discard, { width = 264, height = 212 } = {}) {
+    if (disposed || !items.length || canvas.width < width || canvas.height < height) return {};
+    const studio = new THREE.Scene(), lens = new THREE.PerspectiveCamera(16, width / height, 0.1, 60);
+    const wash = document.createElement('canvas');
+    wash.width = 4; wash.height = 128;
+    const brush = wash.getContext('2d'), shade = brush.createLinearGradient(0, 0, 0, 128);
+    shade.addColorStop(0, '#eef8f8'); shade.addColorStop(1, '#c6e2e6');
+    brush.fillStyle = shade; brush.fillRect(0, 0, 4, 128);
+    const paper = new THREE.CanvasTexture(wash);
+    paper.colorSpace = THREE.SRGBColorSpace;
+    studio.background = paper;
+    const sun = new THREE.DirectionalLight('#fff6e6', 2.8), side = new THREE.DirectionalLight('#dfeef2', 0.8);
+    sun.position.set(-2.4, 5, 3.6); side.position.set(3, 1.5, 3);
+    studio.add(sun, side, new THREE.HemisphereLight('#f6fcfd', '#c8c0b0', 1.7));
+    const clear = createWater({ waterY: 0.01, frontZ: 100, level: 1 }); // 清水：只借它的纹理，不带雾和光网
+    clear.uniforms.uMurk.value = 0; clear.uniforms.uCaustic.value = 0; clear.uniforms.uAbsorb.value.setRGB(0, 0, 0);
+    const out = document.createElement('canvas'), ctx = out.getContext('2d'), images = {};
+    out.width = width; out.height = height;
+    const ratio = renderer.getPixelRatio(), shadows = renderer.shadowMap.enabled, exposure = renderer.toneMappingExposure;
+    const box = new THREE.Box3(), size = new THREE.Vector3(), middle = new THREE.Vector3();
+    renderer.shadowMap.enabled = false;
+    renderer.toneMappingExposure = DAY.exposure;
+    renderer.setScissorTest(true);
+    renderer.setViewport(0, 0, width / ratio, height / ratio);
+    renderer.setScissor(0, 0, width / ratio, height / ratio);
+    try {
+      for (const item of items) {
+        const model = make(item, clear);
+        studio.add(model);
+        box.setFromObject(model).getSize(size);
+        box.getCenter(middle);
+        const reach = Math.max(size.y * 0.5, size.x * 0.5 / lens.aspect) / Math.tan(THREE.MathUtils.degToRad(lens.fov / 2)) * 1.2 + size.z * 0.5;
+        lens.position.set(middle.x, middle.y + reach * 0.2, middle.z + reach * 0.98);
+        lens.lookAt(middle);
+        renderer.render(studio, lens);
+        ctx.drawImage(canvas, 0, canvas.height - height, width, height, 0, 0, width, height);
+        images[item.id] = out.toDataURL('image/webp', 0.9);
+        studio.remove(model);
+        discard(model);
+      }
+    } finally {
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, rendererWidth, rendererHeight);
+      renderer.shadowMap.enabled = shadows;
+      renderer.toneMappingExposure = exposure;
+      paper.dispose(); clear.dispose();
+      renderer.render(scene, camera);
+    }
+    return images;
   }
 
   /** 首帧前把着色器编译好；支持并行编译的浏览器不会卡住界面。 */
@@ -894,7 +591,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   function dispose() {
     if (disposed) return;
     disposed = true;
-    const geometries = new Set(), materials = new Set(), textures = new Set([contactTexture]);
+    const geometries = new Set(), materials = new Set(), textures = new Set();
     scene.traverse((obj) => {
       if (obj.geometry) geometries.add(obj.geometry);
       if (obj.customDepthMaterial) materials.add(obj.customDepthMaterial);
@@ -914,9 +611,11 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   }
 
   return {
-    renderer, scene, camera, tankGroup, sand, glass, water, waterBody,
-    settings, cameraState,
-    shadeFootprints, setFraming, orbit, zoom, resetCamera, resize, update, prepare, captureFrame, setNight, setBackdrop, setEffectsLevel, dispose, addRipple, addBubbles,
+    renderer, scene, camera, tankGroup, sand, water, waterBody, pane, rig, settings,
+    shadeFootprints, resize, update, prepare, captureFrame, renderTiles, setNight, setBackdrop, setEffectsLevel, dispose, addRipple, addBubbles,
+    setFraming: rig.setMode, pan: rig.pan, zoom: rig.zoom, hover: rig.hover, raise: rig.raise, resetCamera: rig.reset,
+    get frame() { return shownFrame; },
+    get level() { return shownFrame.level; },
     get elapsed() { return elapsed; },
     get night() { return night; },
     get effectsLevel() { return currentEffectsLevel; }

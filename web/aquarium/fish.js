@@ -1,5 +1,8 @@
 // 精致像素/体素观赏鱼：造型来自共用底稿 web/fish-voxels.js，这里负责变成 3D 网格并让它「活」起来。
 //
+// 轮廓是方格，光影是圆的：每个顶点的受光方向取自方块底下那条真正圆润的鱼，而不是方块自己的六个面。
+// 于是剪影仍是清楚的像素，明暗却像一条活鱼，不再是一堆反光的塑料积木。
+//
 // 游动不再是一块硬身体拖着一片会转的尾巴：摆动由顶点着色器完成，一道波从头传到尾，
 // 幅度逐渐放大；转弯时整条身体弯成弧线；鳍缘比身体慢半拍。方块仍是方块，只是整条鱼变软了。
 // 每条鱼只有两个绘制调用（身体、鳍），比原来的六个更省。
@@ -39,14 +42,15 @@ export function meshVoxels(voxels, origin = { x: 0, y: 0, z: 0 }, { voxel = VOXE
   return mesh.geometry();
 }
 
-function createMesher({ alpha = false, fin = false } = {}) {
+function createMesher({ alpha = false, fin = false, round = null } = {}) {
   const positions = [], normals = [], colors = [], cells = [], fins = [], indices = [];
   return {
     quad(corners, dir, color, shade = 1, { size = [1, 1], opacity = 1, weight = 0, side = 0 } = {}) {
       const base = positions.length / 3;
       corners.forEach((p, i) => {
         positions.push(p[0], p[1], p[2]);
-        normals.push(dir[0], dir[1], dir[2]);
+        const n = round ? round(p, dir) : dir;
+        normals.push(n[0], n[1], n[2]);
         colors.push(Math.min(1, color.r * shade), Math.min(1, color.g * shade), Math.min(1, color.b * shade));
         if (alpha) colors.push(opacity);
         cells.push((i === 1 || i === 2) ? size[0] : 0, i > 1 ? size[1] : 0);
@@ -67,9 +71,25 @@ function createMesher({ alpha = false, fin = false } = {}) {
   };
 }
 
+/** 方块底下那条圆润的鱼：由每一列的高度和厚度还原椭圆截面，求出那一点真正的朝向。 */
+function roundNormals(sketch, vs) {
+  const { column, cols, rows, depth } = sketch;
+  const at = (x) => column[Math.min(cols - 1, Math.max(0, x))];
+  return ([px, py, pz], dir) => {
+    const x = px / vs + cols / 2, i = Math.floor(x);
+    const c = at(i), prev = at(i - 1), next = at(i + 1);
+    const half = c.h / 2 + 0.5, thick = Math.max(1, depth * 0.5 * Math.min(1, c.h / Math.max(4, rows * 0.7))) + 0.35;
+    const y = (py / vs + rows / 2 - (c.centre + 0.5)) / half, z = pz / vs / thick;
+    const taper = (prev.h - next.h) * 0.16; // 往吻端或尾柄收窄时，侧面会微微朝前或朝后
+    let nx = taper * Math.abs(y) + dir[0] * 0.3, ny = y / half * 2.4 + dir[1] * 0.3, nz = z / thick * 1.5 + dir[2] * 0.34;
+    const n = Math.hypot(nx, ny, nz) || 1;
+    return [nx / n, ny / n, nz / n];
+  };
+}
+
 /** 身体：每个侧面格子只出两片大面，上下/前后只补露出来的台阶，三角形比逐方块少得多。 */
 function bodyGeometry(sketch, vs) {
-  const mesh = createMesher();
+  const mesh = createMesher({ round: roundNormals(sketch, vs) });
   const at = new Map(sketch.body.map((c) => [`${c.x},${c.y}`, c]));
   const over = new Map(sketch.surface.map((c) => [`${c.x},${c.y}`, c.color]));
   const ox = sketch.cols / 2, oy = sketch.rows / 2;
@@ -160,7 +180,7 @@ function finGeometry(sketch, vs) {
     color.set(cell.color);
     const x0 = (cell.x - ox) * vs, y0 = (cell.y - oy) * vs;
     slab(x0, y0, x0 + vs, y0 + vs, -half, half, (dx, dy) => filled.has(`${cell.x + dx},${cell.y + dy}`), {
-      opacity: 0.96 - cell.weight * 0.34,
+      opacity: 0.94 - cell.weight * 0.3,
       weight: (px, py) => weigh(cell.part, px / vs + ox, py / vs + oy)
     });
   }
@@ -215,24 +235,24 @@ const swimMain = (fin) => `
 
 const cellPars = `
   varying vec2 vMofishCell;`;
-// 近看时每一格有一道极细的接缝，保持「方块」的精致感；远看按像素宽度自动消失，不闪烁
+// 凑得很近时，身体上每一格有一道几乎看不见的接缝；远看按像素宽度自动消失，不闪烁。鳍上没有接缝，才像薄纱
 const cellEdge = `
   {
     vec2 mofishWidth = fwidth(vMofishCell);
     vec2 mofishNear = min(fract(vMofishCell), 1.0 - fract(vMofishCell));
     vec2 mofishLine = 1.0 - smoothstep(mofishWidth * 0.4, mofishWidth * 1.5 + 0.018, mofishNear);
-    diffuseColor.rgb *= 1.0 - 0.13 * max(mofishLine.x, mofishLine.y) * (1.0 - smoothstep(0.08, 0.3, max(mofishWidth.x, mofishWidth.y)));
+    diffuseColor.rgb *= 1.0 - 0.06 * max(mofishLine.x, mofishLine.y) * (1.0 - smoothstep(0.03, 0.14, max(mofishWidth.x, mofishWidth.y)));
   }`;
 
 function swimMaterial(water, uniforms, { fin = false } = {}) {
   const material = new THREE.MeshStandardMaterial({
-    vertexColors: true, roughness: fin ? 0.5 : 0.56, metalness: 0, flatShading: true, transparent: fin
+    vertexColors: true, roughness: fin ? 0.72 : 0.62, metalness: 0, transparent: fin
   });
   return submerge(material, water, {
     key: fin ? 'fin' : 'fish', uniforms, leaf: fin ? 0.85 : 0,
     vertexPars: `attribute vec2 aCell;${cellPars}${swimPars(fin)}`,
     vertexMain: `vMofishCell = aCell;${swimMain(fin)}`,
-    fragmentPars: cellPars, albedo: water ? cellEdge : ''
+    fragmentPars: cellPars, albedo: water && !fin ? cellEdge : ''
   });
 }
 

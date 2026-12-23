@@ -6,7 +6,8 @@ import * as THREE from 'three';
 import { copyCanvasFrame } from '../web/capture-frame.js';
 import { createView2D } from '../web/view2d.js';
 import { createRenderPolicy } from '../web/render-policy.js';
-import { TANK, QUALITY, DEFAULT_VIEW, sandHeightAt } from '../web/aquarium/scene.js';
+import { TANK, QUALITY, sandHeightAt } from '../web/aquarium/scene.js';
+import { createRig } from '../web/aquarium/frame.js';
 import * as swim from '../web/aquarium/swim.js';
 import { damp } from '../web/aquarium/motion.js';
 import { createFishMesh, disposeFish } from '../web/aquarium/fish.js';
@@ -38,6 +39,7 @@ function recordingCanvas(width = 320, height = 180) {
       assert.ok(coords.every(Number.isFinite));
       return { addColorStop(offset, color) { assert.ok(offset >= 0 && offset <= 1); assert.equal(typeof color, 'string'); } };
     },
+    createRadialGradient(...coords) { return this.createLinearGradient(...coords); },
     drawImage(source, x, y, ...rest) {
       if (rest.length) { // painting a cached sprite or scenery layer, not copying a finished frame
         assert.ok([x, y, ...rest].every(Number.isFinite));
@@ -100,14 +102,12 @@ function stateFixture() {
 function sceneHarness(canvas) {
   const events = [];
   const context = { lost: false, isContextLost() { return this.lost; } };
-  const cameraState = { yaw: 0.4, pitch: 0.5, distance: 6.3, target: { x: 0, y: 0.98, z: 0 } };
   const scene = {}, camera = {};
   const renderer = { renders: 0, getContext: () => context, render(s, c) {
     assert.equal(s, scene); assert.equal(c, camera);
     events.push('render'); this.renders++; canvas.pixels = [this.renders, 23, 29];
   } };
-  const scope = vm.createContext({ canvas, renderer, scene, camera, cameraState, DEFAULT_VIEW, disposed: false,
-    applyCamera() { events.push('reset'); },
+  const scope = vm.createContext({ canvas, renderer, scene, camera, disposed: false,
     copyCanvasFrame(source) {
       events.push('copy');
       return copyCanvasFrame(source, { createCanvas: () => recordingCanvas(0, 0) });
@@ -120,9 +120,8 @@ function sceneHarness(canvas) {
     assert.ok(finish > start);
     return sceneSource.slice(start, finish);
   };
-  vm.runInContext(extract('captureFrame', '  function dispose()') + '\n' + extract('resetCamera', '  function resize('), scope);
-  return { scope, renderer, context, cameraState, events,
-    captureFrame: () => scope.captureFrame(), resetCamera: () => scope.resetCamera() };
+  vm.runInContext(extract('captureFrame', '  function dispose()'), scope);
+  return { scope, renderer, context, events, captureFrame: () => scope.captureFrame() };
 }
 
 function view3dHarness(options = {}) {
@@ -130,9 +129,12 @@ function view3dHarness(options = {}) {
   const queue = animationQueue();
   const scene = sceneHarness(canvas);
   let updates = 0, eats = 0;
-  const facade = { cameraState: scene.cameraState, tankGroup: new THREE.Group(),
-    setNight() {}, resize() {}, setEffectsLevel() {}, dispose() { scene.scope.disposed = true; },
-    captureFrame: scene.captureFrame, resetCamera: scene.resetCamera,
+  const rig = createRig(), timers = [];
+  let ripples = 0;
+  rig.resize(1440, 900, 52);
+  const facade = { rig, camera: new THREE.PerspectiveCamera(), addRipple() { ripples++; }, tankGroup: new THREE.Group(), get frame() { return rig.step(0, 0); }, get level() { return rig.fit.level; },
+    setNight() {}, resize() {}, setEffectsLevel() {}, raise() {}, hover() {}, dispose() { scene.scope.disposed = true; },
+    captureFrame: scene.captureFrame, resetCamera: rig.reset, pan: rig.pan, zoom: rig.zoom,
     update() { updates++; throw new Error('capture must not update the scene'); }
   };
   const scope = vm.createContext({ THREE, TANK, QUALITY, sandHeightAt,
@@ -140,13 +142,14 @@ function view3dHarness(options = {}) {
     FISH_TYPE_BY_ID, DECOR_KINDS, ...model, ...swim, damp, createRenderPolicy, AbortController,
     performance: { now: () => 100 },
     advanceMotion() { throw new Error('capture must not advance motion'); },
+    setTimeout: (run, ms) => { timers.push({ run, ms }); return timers.length; }, clearTimeout() {},
     requestAnimationFrame: callback => queue.request(callback), cancelAnimationFrame: id => queue.cancel(id)
   });
   // Keep the production function body intact; substitute only imported dependencies.
   const code = view3dSource.replace(/^import .*;\n/gm, '').replace('export function createView3D', 'function createView3D');
   vm.runInContext(code, scope);
   const view = scope.createView3D({ canvas, quality: 'auto', onEat() { eats++; }, ...options });
-  return { canvas, queue, scene, view, facade, get updates() { return updates; }, get eats() { return eats; } };
+  return { canvas, queue, scene, view, facade, timers, get ripples() { return ripples; }, get updates() { return updates; }, get eats() { return eats; } };
 }
 
 function assertChineseError(fn, pattern = /画面|拍照|再拍/) {
@@ -270,38 +273,68 @@ test('actual 3D view rejects context loss even before disposal', () => {
   h.view.dispose();
 });
 
-test('the wheel belongs to the page unless the user pinches, holds Ctrl/Cmd or watches quietly', () => {
-  let immersive = false, passed = 0;
-  const h = view3dHarness({ wheelZooms: () => immersive, onWheelPassed: () => { passed += 1; } });
-  const zooms = [];
-  h.facade.zoom = (factor) => zooms.push(factor);
-  const wheel = (event) => { let stopped = false; h.canvas.dispatch('wheel', { deltaY: 100, deltaMode: 0, ctrlKey: false, metaKey: false, ...event, preventDefault() { stopped = true; } }); return stopped; };
-  assert.equal(wheel({}), false, 'the page keeps scrolling');
-  assert.deepEqual([zooms.length, passed], [0, 1]);
-  assert.equal(wheel({ ctrlKey: true }), true);
-  assert.equal(wheel({ metaKey: true, deltaY: -100 }), true);
-  assert.ok(zooms[0] > 1 && zooms[1] < 1, 'away and closer');
+test('the wheel and the trackpad belong to the tank: zoom at the pointer, slide along it sideways', () => {
+  const h = view3dHarness();
+  const zooms = [], pans = [];
+  h.facade.zoom = (...args) => zooms.push(args);
+  h.facade.pan = (...args) => pans.push(args);
+  const wheel = (event) => { let stopped = false; h.canvas.dispatch('wheel', { deltaX: 0, deltaY: 100, deltaMode: 0, ctrlKey: false, clientX: 80, clientY: 135, ...event, preventDefault() { stopped = true; } }); return stopped; };
+  assert.equal(wheel({}), true, 'nothing behind the tank scrolls');
+  wheel({ deltaY: -100 });
+  assert.ok(zooms[0][0] > 1 && zooms[1][0] < 1, 'away and closer');
+  assert.deepEqual(zooms[0].slice(1), [0.25, 0.75], 'the picture zooms around the pointer');
   wheel({ ctrlKey: true, deltaY: 2 });
-  assert.ok(zooms[2] > 1 && zooms[2] < 1.02, 'a trackpad pinch arrives in tiny steps and must not jump');
-  immersive = true;
-  assert.equal(wheel({}), true, 'nothing to scroll behind a full screen tank');
-  assert.ok(zooms.every((z) => z > 0.9 && z < 1.1));
+  assert.ok(zooms[2][0] > 1 && zooms[2][0] < 1.03, 'a trackpad pinch arrives in tiny steps and must not jump');
+  wheel({ deltaX: 60, deltaY: 4 });
+  assert.equal(zooms.length, 3);
+  assert.ok(pans[0][0] < 0 && pans[0][1] === 0, 'a sideways swipe walks along the tank');
+  wheel({ deltaY: 90000 });
+  assert.ok(zooms.every(([z]) => z > 0.85 && z < 1.17));
   h.view.dispose();
 });
 
-test('actual 3D reset calls the real scene reset and marks interaction; cameraInfo is detached and frozen', () => {
+function pointerAt(x, y, extra = {}) {
+  return { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: x, clientY: y, preventDefault() {}, ...extra };
+}
+
+test('a right click or a long press opens the shortcut menu once, and never counts as a tap', (t) => {
+  const menus = [], picks = [];
+  const h = view3dHarness({ onContext: (info) => menus.push(info), onPickFish: (id) => picks.push(id), onPickDecor: () => {} });
+  h.view.setState(stateFixture());
+  h.canvas.dispatch('contextmenu', pointerAt(40, 60, { button: 2 }));
+  assert.equal(menus.length, 1);
+  assert.deepEqual([menus[0].x, menus[0].y, menus[0].u, menus[0].v], [40, 60, 0.125, 60 / 180]);
+  h.canvas.dispatch('pointerdown', pointerAt(40, 60, { button: 2 }));
+  h.canvas.dispatch('pointerup', pointerAt(40, 60, { button: 2 }));
+  assert.equal(picks.length, 0);
+  h.timers.at(-1)?.cancel?.();
+  h.canvas.dispatch('pointerdown', pointerAt(200, 60, { pointerType: 'touch' }));
+  const hold = h.timers.at(-1);
+  assert.ok(hold && hold.ms >= 400 && hold.ms <= 600);
+  hold.run();
+  assert.equal(menus.length, 2);
+  h.canvas.dispatch('contextmenu', pointerAt(200, 60, { pointerType: 'touch' }));
+  assert.equal(menus.length, 2, 'the browser may report the same long press again');
+  const ripples = h.ripples;
+  h.canvas.dispatch('pointerup', pointerAt(200, 60, { pointerType: 'touch' }));
+  assert.equal(h.ripples, ripples, 'lifting the finger afterwards does nothing');
+  h.view.dispose();
+});
+
+test('actual 3D reset returns to the fitted window and marks interaction; cameraInfo is detached and frozen', () => {
   const h = view3dHarness();
+  h.facade.rig.zoom(0.5);
+  h.facade.rig.pan(0.2, 0);
   const before = h.view.cameraInfo;
   assert.equal(Object.isFrozen(before), true);
-  assert.equal(Object.isFrozen(before.target), true);
-  assert.throws(() => { before.target.y = 88; }, TypeError);
-  h.scene.cameraState.target.y = 1.1;
-  assert.equal(before.target.y, 0.98, 'the old snapshot cannot track mutable camera state');
+  assert.throws(() => { before.x = 88; }, TypeError);
+  assert.ok(before.zoom > 1.5 && !before.isDefault);
   assert.equal(h.view.performanceInfo.targetFps, 30);
   const issued = h.queue.issued;
   h.view.resetCamera();
-  assert.deepEqual(plain(h.view.cameraInfo), { yaw: DEFAULT_VIEW.yaw, pitch: DEFAULT_VIEW.pitch, distance: DEFAULT_VIEW.distance, target: { x: 0, y: 1.1, z: 0 } });
-  assert.deepEqual(h.scene.events, ['reset']);
+  const after = h.view.cameraInfo;
+  assert.deepEqual([after.zoom, after.x, after.lookX, after.isDefault, after.framing], [1, 0, 0, true, 'tank']);
+  assert.ok(before.zoom > 1.5, 'the old snapshot cannot track the live camera');
   assert.equal(h.view.performanceInfo.targetFps, 60, 'reset marks an actual interaction');
   assert.equal(h.queue.issued, issued);
   assert.equal(h.scene.renderer.renders, 0);

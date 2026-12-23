@@ -28,35 +28,27 @@ test('all nine card fish use deterministic crisp voxel silhouettes with distinct
   assert.equal(bodyPaths.size, FISH_TYPES.length);
 });
 
-test('juvenile cards keep a larger high-contrast eye on narrow fish', () => {
-  const juvenile = renderFishArtwork(fixture('mint', 0.02));
-  const adult = renderFishArtwork(fixture('mint', 0.9));
-  assert.ok(filledCellCount(juvenile, '#10191e') >= 2);
-  assert.ok(filledCellCount(juvenile, '#10191e') > filledCellCount(adult, '#10191e'));
-  assert.match(juvenile, /fill="#fffdf3"/);
+test('every card fish keeps a small dark eye with a glint, at every stage', () => {
+  for (const type of FISH_TYPES) for (const growth of [0.02, 0.4, 0.9]) {
+    const svg = renderFishArtwork(fixture(type.id, growth)), cells = filledCellCount(svg, '#16201f');
+    assert.ok(cells >= 1 && cells <= 4, `${type.id} ${growth}: ${cells} dark cells`);
+    assert.match(svg, /fill="#fffdf3"/);
+  }
 });
 
-test('juvenile 3D fish retain a wider dark eye cluster on a slender body', () => {
-  const type = FISH_TYPES.find(item => item.id === 'mint');
-  const base = fishAppearance(fixture('mint', 0.9));
-  const adultAppearance = { ...base, props: { ...base.props, head: 1, fin: 1, eye: 1 } };
-  const juvenileAppearance = { ...base, props: { ...base.props, head: 1, fin: 1, eye: 1.25 } };
-  const countDarkHeadVertices = mesh => {
-    const { position, color } = mesh.children[0].geometry.attributes;
-    let count = 0;
-    for (let i = 0; i < position.count; i += 1) {
-      const x = position.getX(i), y = position.getY(i);
-      if (x > 0.1 && x < 0.44 && Math.abs(y) < 0.18 && color.getX(i) < 0.02 && color.getY(i) < 0.02 && color.getZ(i) < 0.025) count += 1;
-    }
-    return count;
-  };
-  const adult = createFishMesh(type, adultAppearance, 0.9, 'high');
-  const juvenile = createFishMesh(type, juvenileAppearance, 0.02, 'high');
-  try {
-    assert.ok(countDarkHeadVertices(juvenile) > countDarkHeadVertices(adult));
-  } finally {
-    disposeFish(adult);
-    disposeFish(juvenile);
+test('the 3D eye is dark on both sides of the head and never wider than a third of it', () => {
+  for (const type of FISH_TYPES) {
+    const mesh = createFishMesh(type, fishAppearance(fixture(type.id, 0.9)), 0.9, 'high');
+    try {
+      const { position, color } = mesh.children[0].geometry.attributes, sides = { left: [], right: [] };
+      for (let i = 0; i < position.count; i += 1) {
+        if (position.getX(i) > 0.1 && color.getX(i) < 0.02 && color.getY(i) < 0.02 && color.getZ(i) < 0.02) sides[position.getZ(i) > 0 ? 'right' : 'left'].push(position.getX(i));
+      }
+      for (const side of Object.values(sides)) {
+        assert.ok(side.length >= 4, `${type.id} has an eye on each side`);
+        assert.ok(Math.max(...side) - Math.min(...side) < 0.17, `${type.id} keeps a small eye`);
+      }
+    } finally { disposeFish(mesh); }
   }
 });
 
