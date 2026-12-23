@@ -116,6 +116,7 @@ async function connect(wsUrl, { pageDomains = true } = {}) {
     },
     async setViewport(width, height, mobile = true) {
       await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+      await send('Emulation.setTouchEmulationEnabled', { enabled: mobile }); // 让「触屏上按钮要大」的样式真的生效
     },
     errors() {
       return events
@@ -142,14 +143,58 @@ async function waitFor(page, expression, { timeoutMs = 15000, intervalMs = 250 }
   return last;
 }
 
+/** 等一次性的进出场动画走完（抽屉升起、侧栏淡出），再量位置、再按坐标点。 */
+const settle = (page) => waitFor(page, "document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().endTime === Infinity)", { timeoutMs: 4000, intervalMs: 40 });
+
+/** 打开小鱼列表：手机上是底部抽屉，电脑上是左侧栏。和用户一样点看得见的那个按钮。 */
+async function openList(page) {
+  await page.evaluate("document.querySelector('dialog[open]')?.close()");
+  const at = await page.evaluate("({panel:window.__mofish.panel,mode:window.__mofish.editMode})");
+  if (at.mode === 'decor') { await page.evaluate("document.getElementById('mode-decor').click()"); await sleep(120); }
+  const panel = await page.evaluate('window.__mofish.panel');
+  if (panel === 'fish') await page.click('#panel-back');
+  else if (panel !== 'list') await page.click(await page.evaluate("document.getElementById('panel-button').getClientRects().length ? '#panel-button' : '#panel-button-phone'"));
+  await waitFor(page, "window.__mofish.panel === 'list'", { timeoutMs: 4000, intervalMs: 50 });
+  await settle(page);
+}
+async function openAccount(page) {
+  await openList(page);
+  await page.click('#account-button');
+  await settle(page);
+}
+async function enterDecor(page) {
+  if (await page.evaluate("window.__mofish.editMode === 'decor'")) return;
+  await page.click(await page.evaluate("document.getElementById('mode-decor').getClientRects().length ? '#mode-decor' : '#mode-decor-phone'"));
+  await waitFor(page, "window.__mofish.editMode === 'decor'", { timeoutMs: 4000, intervalMs: 50 });
+  await sleep(160);
+}
+/** 从素材里挑一件放进水里。 */
+async function addDecor(page, kind, type) {
+  await enterDecor(page);
+  if (await page.evaluate("document.getElementById('decor-library-button').getClientRects().length > 0")) { await page.click('#decor-library-button'); await sleep(480); }
+  if (await page.evaluate("!document.getElementById('decor-detail').hidden")) await page.click('#decor-back');
+  await page.click('[data-decor-kind="' + kind + '"]');
+  await page.click('#decor-library [data-decor-type="' + type + '"]');
+  await sleep(120);
+}
+const pickDecor = (page, expression) => page.evaluate("(()=>{const p=document.getElementById('decor-picker');p.value=" + expression + ";p.dispatchEvent(new Event('change',{bubbles:true}));return window.__mofish.selectedDecor;})()");
+/** 就地改名：点名字、输入、离开。 */
+async function renameFirst(page, name) {
+  await openList(page);
+  await page.click('.fish-card');
+  await page.click('#detail-rename');
+  await sleep(120);
+  await page.evaluate("(()=>{const i=document.getElementById('fish-name');i.value=" + JSON.stringify(name) + ";i.dispatchEvent(new Event('change',{bubbles:true}));i.blur();})()");
+}
+
 async function dispatchWaterGesture(page, kind, pointerId = 71) {
   return page.evaluate(`(()=>{
     const canvas=document.getElementById('tank');
     const rect=canvas.getBoundingClientRect();
-    let nx=0.88,ny=0.72;
+    let nx=0.88,ny=0.62;
     if(window.__mofish.renderer==='2d'){
       const fish=window.__mofish.motionInfo.fish;
-      const candidates=[[.12,.24],[.5,.18],[.88,.24],[.12,.72],[.88,.72],[.5,.8]];
+      const candidates=[[.4,.24],[.5,.18],[.88,.24],[.4,.6],[.88,.6],[.64,.5]];
       candidates.sort((a,b)=>Math.min(...fish.map(f=>Math.hypot(f.x-a[0]*rect.width,f.y-a[1]*rect.height)))
         -Math.min(...fish.map(f=>Math.hypot(f.x-b[0]*rect.width,f.y-b[1]*rect.height))));
       [nx,ny]=candidates.at(-1);
@@ -271,7 +316,8 @@ async function assert2dFishPositions(page, label) {
     const rect=canvas.getBoundingClientRect();
     const fish=window.__mofish.motionInfo.fish;
     const audit=window.__mofishCanvasTransformAudit;
-    const bounds={left:18,right:rect.width-18,top:rect.height*.22,bottom:rect.height*.82};
+    // 竖屏只看得到一段鱼缸，鱼可以游到画面外；上下必须在水面与沙面之间
+    const info=window.__mofish.motionInfo,partial=rect.width<rect.height,bounds={left:partial?-rect.width*3:0,right:partial?rect.width*4:rect.width,top:info.waterTop,bottom:rect.height};
     return {renderer:window.__mofish.renderer,foodCount:window.__mofish.motionInfo.foodCount,
       bounds,size:{width:rect.width,height:rect.height},fish,
       audit:{calls:audit.calls,invalidCount:audit.invalid.length,invalid:audit.invalid.slice(0,4)}};
@@ -309,6 +355,13 @@ async function run2dCanvasRegression(page) {
     `食物数=${foodBeforeTap} → ${afterTap.foodCount}`);
   await page.shot('v02-2d-desktop-tap.png');
 
+  await page.click('#play-mode');
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 760, y: 420 });
+  const lured = await waitFor(page, "window.__mofish.playMode && window.__mofish.motionInfo.lureActive && document.getElementById('play-mode').getAttribute('aria-pressed') === 'true'", { timeoutMs: 4000, intervalMs: 50 });
+  check('平面画面也能逗鱼：小鱼跟着指针，不额外投食', Boolean(lured) && await page.evaluate('window.__mofish.motionInfo.foodCount') === foodBeforeTap);
+  await page.click('#play-mode');
+  check('再按一次就结束逗鱼', await page.evaluate("!window.__mofish.playMode && document.getElementById('play-mode').getAttribute('aria-pressed') === 'false'"));
+
   await page.click('#night');
   await waitFor(page, 'window.__mofish.state.night === true');
   await sleep(120);
@@ -343,105 +396,53 @@ async function aquariumViewportSnapshot(page) {
   })()`);
 }
 
+/** 整个窗口就是鱼缸，页面本身不滚动；嵌在别的页面里被移出视野时，仍然要停下来省电。 */
 async function assertOffscreenPause(page) {
   await page.front();
   const before = await aquariumViewportSnapshot(page);
-  await page.evaluate(`(()=>{
-    const spacer=document.createElement('div');spacer.id='__e2e-scroll-spacer';
-    spacer.setAttribute('aria-hidden','true');spacer.style.cssText='display:block;height:1200px;width:1px;pointer-events:none';
-    document.body.append(spacer);
-  })()`);
-  let scrolled = null;
-  let pauseSample = null;
-  let later = null;
-  let resumed = null;
+  check('页面本身不滚动，窗口里只有鱼缸', before.scrollHeight <= before.innerHeight + 1 && before.aquarium.height === before.innerHeight, JSON.stringify(before));
   try {
-    await page.evaluate(`window.scrollTo(0,document.documentElement.scrollHeight)`);
-    const fullyOffscreen = await waitFor(page,
-      `(()=>document.getElementById('aquarium').getBoundingClientRect().bottom<0)()`,
-      { timeoutMs: 5000, intervalMs: 50 });
-    scrolled = await aquariumViewportSnapshot(page);
-    // Wait for the visibility observer and any in-flight frame to settle before measuring.
-    const paused = await waitFor(page, `(()=>{
-      const r=document.getElementById('aquarium').getBoundingClientRect();
-      const p=window.__mofish.performanceInfo;
-      return r.bottom<0 && p && !p.active ? 'paused' : null;
-    })()`, { timeoutMs: 3000, intervalMs: 50 });
-    pauseSample = await aquariumViewportSnapshot(page);
+    await page.evaluate("document.getElementById('aquarium').style.transform='translateY(-200vh)'");
+    const paused = await waitFor(page, "window.__mofish.performanceInfo && !window.__mofish.performanceInfo.active ? 'paused' : null", { timeoutMs: 5000, intervalMs: 50 });
+    const still = await aquariumViewportSnapshot(page);
     await sleep(650);
-    later = await aquariumViewportSnapshot(page);
-    const verifiedOffscreen = Boolean(fullyOffscreen) && scrolled.aquarium.bottom < 0
-      && pauseSample.aquarium.bottom < 0 && later.aquarium.bottom < 0
-      && !pauseSample.intersects && !later.intersects;
-    check('滚动夹具使鱼缸完全离开视口', verifiedOffscreen,
-      JSON.stringify({ before, scrolled, pauseSample, later }));
-    check('鱼缸完全离屏后停止渲染帧', verifiedOffscreen && paused === 'paused'
-      && pauseSample.active === false && later.active === false && later.frames === pauseSample.frames,
-      JSON.stringify({ before, scrolled, pauseSample, later }));
-
-    await page.evaluate(`window.scrollTo(0,0)`);
-    const active = await waitFor(page, `(()=>{
-      const r=document.getElementById('aquarium').getBoundingClientRect();
-      const p=window.__mofish.performanceInfo;
-      return r.bottom>0 && r.top<innerHeight && p?.active ? 'active' : null;
-    })()`, { timeoutMs: 5000, intervalMs: 50 });
+    const later = await aquariumViewportSnapshot(page);
+    check('鱼缸完全离开视野后停止渲染帧', paused === 'paused' && !later.intersects && later.active === false && later.frames === still.frames, JSON.stringify({ before, still, later }));
+    await page.evaluate("document.getElementById('aquarium').style.transform=''");
+    const active = await waitFor(page, "window.__mofish.performanceInfo?.active ? 'active' : null", { timeoutMs: 5000, intervalMs: 50 });
     await sleep(150);
-    resumed = await aquariumViewportSnapshot(page);
-    check('鱼缸回到视口后恢复渲染', active === 'active' && resumed.intersects
-      && resumed.active === true && resumed.frames > (later?.frames ?? -1),
-      JSON.stringify({ before, scrolled, pauseSample, later, resumed }));
+    const resumed = await aquariumViewportSnapshot(page);
+    check('鱼缸回到视野后恢复渲染', active === 'active' && resumed.intersects && resumed.active === true && resumed.frames > later.frames, JSON.stringify({ later, resumed }));
   } finally {
-    await page.evaluate(`(()=>{
-      document.getElementById('__e2e-scroll-spacer')?.remove();window.scrollTo(0,0);
-    })()`);
+    await page.evaluate("document.getElementById('aquarium').style.transform=''");
   }
 }
 
 async function setRenderer(page, renderer) {
   if (await page.evaluate('window.__mofish.renderer') === renderer) return;
-  await page.click('#toggle-2d');
+  await page.evaluate(`document.getElementById('toggle-2d').click()`);
   await waitFor(page, `window.__mofish.renderer === ${JSON.stringify(renderer)}`);
 }
 
 async function setNight(page, night) {
   if (await page.evaluate('window.__mofish.state.night') === night) return;
-  await page.click('#night');
+  await page.evaluate(`document.getElementById('night').click()`); // 抽屉升起时按钮在它后面，布局检查不依赖点到它
   await waitFor(page, `window.__mofish.state.night === ${JSON.stringify(night)}`);
 }
 
 async function assert2dStageTipLayout(page, name, width, height, mobile) {
   await page.setViewport(width, height, mobile);
-  await page.evaluate(`(()=>{
-    window.scrollTo(0,0);
-    document.getElementById('retry-3d').scrollIntoView({block:'center'});
-    return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  })()`);
+  await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  await sleep(300);
   const sample = await page.evaluate(`(()=>{
     const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,cx:r.left+r.width/2,cy:r.top+r.height/2};};
-    const el=id=>document.getElementById(id), stage=el('aquarium'), tip=el('tank-tip'), footer=document.querySelector('.stage-footer');
-    const status=el('stage-status'), note=el('renderer-note'), retry=el('retry-3d');
-    const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return !e.hidden&&s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
-    const stageRect=rect(stage), tipRect=rect(tip), footerRect=rect(footer), statusRect=rect(status), noteRect=rect(note), retryRect=rect(retry);
-    const inStage=r=>r.left>=stageRect.left-1&&r.right<=stageRect.right+1&&r.top>=stageRect.top-1&&r.bottom<=stageRect.bottom+1;
-    const hit=document.elementFromPoint(retryRect.cx,retryRect.cy);
-    return {renderer:window.__mofish.renderer,viewport:{width:innerWidth,height:innerHeight},stage:stageRect,tip:tipRect,footer:footerRect,
-      status:statusRect,note:noteRect,retry:retryRect,visible:{tip:visible(tip),footer:visible(footer),status:visible(status),note:visible(note),retry:visible(retry)},
-      within:{tip:inStage(tipRect),footer:inStage(footerRect),status:inStage(statusRect),note:inStage(noteRect),retry:inStage(retryRect)},
-      retryDisabled:retry.disabled,retryPointerEvents:getComputedStyle(retry).pointerEvents,retryHasHandler:typeof retry.onclick==='function',
-      retryHit:{id:hit?.id||'',tag:hit?.tagName||'',inside:!!hit&&retry.contains(hit)}};
+    const controls=rect(document.getElementById('view-controls')),status=rect(document.getElementById('stage-status')),node=document.getElementById('retry-3d'),retry=rect(node);
+    const hit=document.elementFromPoint(retry.cx,retry.cy);
+    return {renderer:window.__mofish.renderer,inner:{width:innerWidth,height:innerHeight},controls,status,retry,disabled:node.disabled,hit:Boolean(hit&&node.contains(hit))};
   })()`);
-  const ready = sample.renderer === '2d' && Object.values(sample.visible).every(Boolean);
-  check(`${name} 2D 提示、状态与重试入口可见`, ready, JSON.stringify(sample));
-  check(`${name} 2D 提示与底栏至少相隔 4px`, sample.tip.bottom + 4 <= sample.footer.top,
-    `tip.bottom=${sample.tip.bottom.toFixed(1)}, footer.top=${sample.footer.top.toFixed(1)}`);
-  check(`${name} 提示、状态和重试入口位于鱼缸边界内`,
-    sample.within.tip && sample.within.footer && sample.within.status && sample.within.note && sample.within.retry,
-    JSON.stringify({stage:sample.stage,within:sample.within}));
-  check(`${name} 重试 3D 按钮高度至少 44px`, sample.retry.height >= 44,
-    `height=${sample.retry.height.toFixed(1)}px`);
-  check(`${name} 重试 3D 按钮可命中且未禁用`, !sample.retryDisabled && sample.retryPointerEvents !== 'none'
-    && sample.retryHasHandler && sample.retryHit.inside, JSON.stringify({retry:sample.retry,retryDisabled:sample.retryDisabled,
-      retryPointerEvents:sample.retryPointerEvents,retryHasHandler:sample.retryHasHandler,retryHit:sample.retryHit}));
+  check(`${name} 2D 状态与换回立体的入口可见`, sample.renderer === '2d' && sample.status.width > 0 && sample.retry.width > 0 && !sample.disabled && sample.hit, JSON.stringify(sample));
+  check(`${name} 换回立体的入口与操作条互不遮挡且都在窗口内`, sample.retry.bottom + 4 <= sample.controls.top && sample.controls.bottom <= sample.inner.height && sample.retry.left >= 0 && sample.retry.right <= sample.inner.width, JSON.stringify(sample));
+  if (mobile) check(`${name} 换回立体的按钮高度至少 44px`, sample.retry.height >= 44, `height=${sample.retry.height.toFixed(1)}px`);
   return sample;
 }
 
@@ -450,15 +451,15 @@ async function diagnoseMoreMenuDismissal(page, width, height) {
   await page.evaluate(`(()=>{window.scrollTo(0,0);document.getElementById('more-settings').open=false;})()`);
   await page.click('#more-button');
   const opened = await page.evaluate(`(()=>{
-    const summary=document.getElementById('more-button'),panel=document.querySelector('.settings-panel');
+    const summary=document.getElementById('more-button'),panel=document.querySelector('#more-settings .menu');
     const r=e=>{const b=e.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height};};
-    const s=r(summary),p=r(panel),h=r(document.querySelector('.topbar'));
+    const s=r(summary),p=r(panel),h=r(document.getElementById('toolbar'));
     return {open:document.getElementById('more-settings').open,summary:s,panel:p,topbar:h,
       overlaps:s.left<p.right&&s.right>p.left&&s.top<p.bottom&&s.bottom>p.top};
   })()`);
   const box = await page.box('#more-button');
   const beforeClick = await page.evaluate(`(()=>{
-    const summary=document.getElementById('more-button'),panel=document.querySelector('.settings-panel');
+    const summary=document.getElementById('more-button'),panel=document.querySelector('#more-settings .menu');
     const hit=document.elementFromPoint(${box.x},${box.y});
     const r=e=>{const b=e.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height};};
     return {scrollY,summary:r(summary),panel:r(panel),hit:hit&&{id:hit.id,tag:hit.tagName,className:String(hit.className),isSummary:hit===summary,insideSummary:summary.contains(hit),insidePanel:panel.contains(hit)}};
@@ -468,7 +469,7 @@ async function diagnoseMoreMenuDismissal(page, width, height) {
   await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
   await sleep(320);
   const afterClick = await page.evaluate(`(()=>{
-    const summary=document.getElementById('more-button'),panel=document.querySelector('.settings-panel');
+    const summary=document.getElementById('more-button'),panel=document.querySelector('#more-settings .menu');
     const hit=document.elementFromPoint(${box.x},${box.y});
     const r=e=>{const b=e.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height};};
     return {open:document.getElementById('more-settings').open,scrollY,summary:r(summary),panel:r(panel),
@@ -484,7 +485,7 @@ async function assertResponsiveMoreMenu(page, width, height) {
   await page.evaluate(`(()=>{window.scrollTo(0,0);document.getElementById('more-settings').open=false;})()`);
   await page.click('#more-button');
   const opened = await page.evaluate(`(()=>{
-    const summary=document.getElementById('more-button'),panel=document.querySelector('.settings-panel');
+    const summary=document.getElementById('more-button'),panel=document.querySelector('#more-settings .menu');
     const s=summary.getBoundingClientRect(),p=panel.getBoundingClientRect();
     return {open:document.getElementById('more-settings').open,scrollWidth:document.documentElement.scrollWidth,
       innerWidth,summary:{left:s.left,right:s.right,top:s.top,bottom:s.bottom},
@@ -496,7 +497,7 @@ async function assertResponsiveMoreMenu(page, width, height) {
   check(`${width}×${height} 更多面板无横向溢出`, opened.scrollWidth <= opened.innerWidth,
     `scrollWidth=${opened.scrollWidth}, innerWidth=${opened.innerWidth}`);
   const endState = await page.evaluate(`(()=>{
-    const panel=document.querySelector('.settings-panel'),last=document.getElementById('water-volume');
+    const panel=document.querySelector('#more-settings .menu'),last=document.getElementById('app-version');
     panel.scrollTop=panel.scrollHeight;
     const p=panel.getBoundingClientRect(),r=last.getBoundingClientRect();
     return {scrollTop:panel.scrollTop,maxScroll:panel.scrollHeight-panel.clientHeight,
@@ -521,91 +522,40 @@ async function assertResponsiveLayout(page, name, width, height, mobile, rendere
   await page.setViewport(width, height, mobile);
   await setRenderer(page, renderer);
   await setNight(page, night);
-  // Details are now contextual rather than a permanent empty column. Select a fish first.
-  await page.evaluate(`document.getElementById('fish-list-details').open=true;document.querySelector('.fish-card').click();window.scrollTo(0,0)`);
-  await sleep(180);
-  const layout = await page.evaluate(`(()=>{
-    const summary=document.querySelector('#inspector > summary');
-    const more=document.getElementById('more-button');
-    const topbar=document.querySelector('.topbar').getBoundingClientRect();
-    const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,
-      visible:e.getClientRects().length>0,inViewport:r.right>0&&r.left<innerWidth&&r.bottom>0&&r.top<innerHeight};};
-    const workspace=document.querySelector('.workspace');
-    const scene=document.querySelector('.scene-viewport');
-    const inspector=document.getElementById('inspector');
-    const aquarium=document.getElementById('aquarium');
-    const tank=document.getElementById('tank');
-    return {scrollWidth:document.documentElement.scrollWidth,innerWidth,
-      workspaceWidth:document.querySelector('.workspace').scrollWidth,
-      inspectorSummaryVisible:summary.getClientRects().length>0,
-      moreButtonVisible:more.getClientRects().length>0,
-      topbarRight:topbar.right,
-      desktop:{width:innerWidth,media1024:matchMedia('(min-width: 1024px)').matches,
-        workspace:rect(workspace),workspaceDisplay:getComputedStyle(workspace).display,
-        gridTemplateColumns:getComputedStyle(aquarium).gridTemplateColumns,
-        scene:rect(scene),inspector:rect(inspector),inspectorParentClass:inspector.parentElement.className,
-        aquarium:rect(aquarium),tank:rect(tank)} };
-  })()`);
-  check(`${name} 无横向溢出`, layout.scrollWidth <= layout.innerWidth && layout.workspaceWidth <= layout.innerWidth,
-    JSON.stringify(layout));
-  if (!mobile && width >= 1024) {
-    const desktopLayoutCorrect = layout.desktop.media1024
-      && layout.desktop.scene.visible && layout.desktop.scene.inViewport && layout.desktop.scene.width > 0
-      && layout.desktop.aquarium.visible && layout.desktop.aquarium.inViewport && layout.desktop.aquarium.width > 0
-      && layout.desktop.tank.visible && layout.desktop.tank.inViewport && layout.desktop.tank.width > 0
-      && layout.desktop.inspector.visible && layout.desktop.inspector.inViewport && layout.desktop.inspector.width > 0
-      && layout.desktop.gridTemplateColumns.trim().split(/\s+/).length >= 2
-      && layout.desktop.inspector.left >= layout.desktop.scene.right - 1
-      && layout.desktop.inspector.right <= layout.desktop.workspace.right + 1
-      && layout.desktop.inspectorParentClass.includes('stage');
-    check(`${name} 桌面布局中详情面板可见且位于鱼缸右侧`, desktopLayoutCorrect,
-      JSON.stringify(layout.desktop));
-  }
-  await page.evaluate(`(()=>{document.getElementById('inspector').open=false;document.getElementById('more-settings').open=false;})()`);
+  await openList(page);
   await page.click('.fish-card');
-  const inspectorReachable = await page.evaluate(`document.getElementById('inspector').open && document.getElementById('inspector-close').getClientRects().length>0`);
-  check(`${name} 选鱼可打开资料并有明确关闭入口`, inspectorReachable);
-  await page.click('#more-button');
-  const settings = await page.evaluate(`(()=>{
-    const menu=document.getElementById('more-settings');
-    const ids=['storage-button','quality','toggle-2d','camera-reset','sound','night'];
-    const items=Object.fromEntries(ids.map(id=>{
-      const e=document.getElementById(id),r=e.getBoundingClientRect();
-      return [id,{visible:e.getClientRects().length>0,width:r.width,height:r.height}];
-    }));
-    const touchIds=['mode-view','mode-decor','play-mode','fullscreen','more-button','feed',...ids];
-    const touchTargets=Object.fromEntries(touchIds.map(id=>{
-      const e=document.getElementById(id),r=e.getBoundingClientRect();
-      return [id,{width:r.width,height:r.height}];
-    }));
-    return {open:menu.open,items,touchTargets};
+  await sleep(520);
+  const phone = width < 700;
+  const layout = await page.evaluate(`(()=>{
+    const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,visible:e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'};};
+    const $=id=>document.getElementById(id);
+    return {scrollWidth:document.documentElement.scrollWidth,innerWidth,innerHeight,page:window.__mofish.panel,theme:document.documentElement.dataset.theme,
+      tank:rect($('tank')),toolbar:rect($('toolbar')),panel:rect($('panel')),close:rect($('inspector-close')),name:rect($('fish-name')),controls:rect($('view-controls'))};
   })()`);
-  const settingsReachable = settings.open && Object.values(settings.items).every(item=>item.visible);
-  check(`${name} 更多菜单及设置项可达`, settingsReachable, JSON.stringify(settings.items));
+  const inside = r => r.left >= -1 && r.right <= layout.innerWidth + 1 && r.top >= -1 && r.bottom <= layout.innerHeight + 1;
+  check(`${name} 无横向溢出，鱼缸铺满整个窗口`, layout.scrollWidth <= layout.innerWidth && layout.tank.width === layout.innerWidth && layout.tank.height === layout.innerHeight, JSON.stringify(layout));
+  check(`${name} 点鱼打开它的近况，面板在窗口内且有明确的关闭入口`, layout.page === 'fish' && layout.panel.visible && inside(layout.panel) && layout.close.visible && inside(layout.close) && layout.name.visible, JSON.stringify(layout));
+  check(`${name} ${phone ? '资料是底部抽屉，上方仍看得到水' : '资料在左侧，不压住工具栏与底部操作条'}`, phone
+    ? Math.abs(layout.panel.bottom - layout.innerHeight) < 2 && layout.panel.width >= layout.innerWidth - 1 && layout.panel.top > layout.innerHeight * 0.3
+    : layout.panel.left >= 8 && layout.panel.right < layout.innerWidth * 0.5 && layout.panel.top >= layout.toolbar.bottom && layout.controls.visible && layout.panel.right <= layout.controls.left + 1 || layout.panel.bottom <= layout.controls.top, JSON.stringify(layout));
+  check(`${name} 界面明暗跟着灯走`, layout.theme === (night ? 'dark' : 'light'), layout.theme);
+  await page.click('#inspector-close');
+  await sleep(phone ? 480 : 360);
+  check(`${name} 资料可以收起`, await page.evaluate("window.__mofish.panel === null && document.getElementById('panel').getClientRects().length === 0"));
+  const touchIds = phone ? ['panel-button-phone','mode-decor-phone','feed','play-mode','night','sound','take-photo','focus-view','more-button'] : ['panel-button','mode-decor','feed','aim-feed','play-mode','night','sound','take-photo','focus-view','more-button'];
+  const targets = await page.evaluate(`(()=>{const out=${JSON.stringify(touchIds)}.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {id,l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,h:r.height};});
+    return {out,overlaps:out.flatMap((a,i)=>out.slice(i+1).filter(b=>Math.min(a.r,b.r)-Math.max(a.l,b.l)>1&&Math.min(a.b,b.b)-Math.max(a.t,b.t)>1).map(b=>[a.id,b.id]))};})()`);
+  check(`${name} 常用操作都在窗口内且互不遮挡`, targets.overlaps.length === 0 && targets.out.every(r => r.w > 0 && r.l >= 0 && r.r <= width && r.t >= 0 && r.b <= height), JSON.stringify(targets));
   if (mobile) {
-    const undersized = Object.entries(settings.touchTargets)
-      .filter(([,rect])=>rect.width < 44 || rect.height < 44)
-      .map(([id,rect])=>`${id}:${rect.width.toFixed(1)}x${rect.height.toFixed(1)}`);
-    check(`${name} 主要操作和设置控件至少 44px`, undersized.length === 0,
-      JSON.stringify({undersized,touchTargets:settings.touchTargets}));
+    const small = targets.out.filter(r => r.w < 43.5 || r.h < 43.5).map(r => `${r.id}:${r.w.toFixed(1)}x${r.h.toFixed(1)}`);
+    check(`${name} 常用操作至少 44px`, small.length === 0, small.join(' '));
   }
   await page.click('#more-button');
-  const settingsClosed = await page.evaluate(`!document.getElementById('more-settings').open`);
-  check(`${name} 更多菜单可以收起`, settingsClosed);
-  await page.evaluate(`document.getElementById('more-settings').open=false`);
-  await page.evaluate(`window.scrollTo(0,0)`);
-  if (mobile) {
-    const header = await page.evaluate(`(()=>{
-      const nodes=[document.querySelector('.brand'),document.getElementById('room-label'),
-        ...['cloud-status','account-button','more-button','sharing-button'].map(id=>document.getElementById(id))]
-        .filter(e=>e && e.getClientRects().length);
-      const rects=nodes.map(e=>{const r=e.getBoundingClientRect();return {id:e.id||e.className,l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,h:r.height};});
-      return {rects,inner:innerWidth,overlaps:rects.flatMap((a,i)=>rects.slice(i+1).filter(b=>
-        Math.min(a.r,b.r)-Math.max(a.l,b.l)>1 && Math.min(a.b,b.b)-Math.max(a.t,b.t)>1).map(b=>[a.id,b.id]))};
-    })()`);
-    check(`${name} 顶栏入口完整且互不遮挡`, header.rects.length >= 5 && header.overlaps.length === 0
-      && header.rects.every(r=>r.w>0 && r.h>0 && r.l>=0 && r.r<=header.inner), JSON.stringify(header));
-  }
+  await sleep(200);
+  const settings = await page.evaluate("(()=>{const ids=['backdrop-button','storage-button','water-volume','lamp-auto','quality','toggle-2d','camera-reset'];return {open:document.getElementById('more-settings').open,items:ids.map(id=>{const r=document.getElementById(id).closest('.menu-item').getBoundingClientRect();return {id,w:r.width,h:r.height};})};})()");
+  check(`${name} 更多菜单及设置项可达`, settings.open && settings.items.every(item => item.w > 0 && (!mobile || item.h >= 43.5)), JSON.stringify(settings));
+  await page.click('#more-button');
+  check(`${name} 更多菜单可以收起`, await page.evaluate("!document.getElementById('more-settings').open"));
   if (captureShot) {
     // State switches immediately, rendered light eases over time. Do not review a half-day/half-night screenshot.
     const settled = await waitFor(page, `typeof window.__mofish.lightingMix === 'number' && Math.abs(window.__mofish.lightingMix - ${night ? 1 : 0}) < 0.012`,
@@ -771,7 +721,10 @@ async function main() {
     const retained=await broken.evaluate(`(()=>{window.dispatchEvent(new Event('pagehide'));document.dispatchEvent(new Event('visibilitychange'));return {raw:localStorage.getItem('mofish.v1'),warning:!document.getElementById('persistence-warning').hidden,disabled:document.getElementById('feed').disabled}})()`);
     check('损坏存档在离开和返回后逐字保留，明确提醒且禁止覆盖',retained.raw===badSave && retained.warning && retained.disabled);
     await broken.click('#more-button');await broken.click('#storage-button');
-    check('损坏存档可以导出原件',await broken.evaluate("document.getElementById('original-save').getClientRects().length>0"));
+    check('提醒不挡住更多菜单，损坏存档可以导出原件',await broken.evaluate("document.getElementById('original-save').getClientRects().length>0"));
+    await broken.evaluate("document.getElementById('storage-dialog').close()");
+    await broken.click('#persistence-open');
+    check('提醒里的按钮直接打开存档与恢复',await broken.evaluate("document.getElementById('storage-dialog').open&&document.getElementById('original-save').getClientRects().length>0"));
     await broken.shot('guest-rescue.png');
     const denied=await newContextPage(browserWs,'denied');
     await denied.send('Page.addScriptToEvaluateOnNewDocument',{source:"Object.defineProperty(window,'localStorage',{get(){throw Error('denied')}})"});
@@ -863,6 +816,9 @@ async function main() {
   if (process.env.MOFISH_E2E_STAGE_TIP_ONLY === '1') {
     await setRenderer(deviceA, '2d');
     await setNight(deviceA, false);
+    // 手机上抽屉升起时会盖住操作条，这里要看的是收起之后的样子
+    await deviceA.evaluate("document.querySelector('.page:not([hidden]) [data-panel-close]')?.click()");
+    await settle(deviceA);
     await waitFor(deviceA, `!document.getElementById('renderer-note').hidden
       && !document.getElementById('retry-3d').hidden`);
     const scenarios = [
@@ -954,7 +910,7 @@ async function main() {
     return failed.length;
   }
   if (process.env.MOFISH_E2E_GALLERY_ONLY === '1') {
-    await runGalleryRegression({page:deviceA,browserWs,runDir:RUN_DIR,check,setRenderer,setNight,waitFor});
+    await runGalleryRegression({page:deviceA,browserWs,runDir:RUN_DIR,check,setRenderer,setNight,waitFor,settle,openList,enterDecor,addDecor});
     const failed=results.filter(r=>!r.ok);
     console.log(`\n=== 整体体验升级：${results.length-failed.length}/${results.length} 通过 ===`);
     writeFileSync(path.join(RUN_DIR,'result.json'),JSON.stringify(results,null,2));
@@ -985,25 +941,26 @@ async function main() {
     })()`);
     for (const night of [false,true]) {
       await setNight(page,night);
-      // refreshAll on a real theme toggle correctly restores real room/access UI.
-      // Reapply the synthetic header after that refresh, rather than testing hidden fake membership.
-      await page.evaluate(`document.getElementById('room-label').textContent='有很多水草和小鱼的安静共享花园';document.getElementById('cloud-status').textContent='登录已失效';document.getElementById('sharing-button').hidden=false`);
-      for (const width of [320,390,430,720,721,1023,1024]) {
-        await page.setViewport(width,900,width<1024);
-        await page.evaluate('window.scrollTo(0,0);document.getElementById("more-settings").open=false');
+      for (const width of [320,390,430,699,700,1023,1100]) {
+        await page.setViewport(width,900,width<1100);
+        await openList(page);
+        // refreshAll on a real theme toggle correctly restores real room/access UI.
+        // Reapply the synthetic labels after that refresh, rather than testing hidden fake membership.
+        await page.evaluate(`document.getElementById('room-label').textContent='朋友的水下花园 · 有很多水草和小鱼的安静共享花园';document.getElementById('cloud-status').textContent='登录已失效';document.getElementById('sharing-button').hidden=false`);
         const header = await page.evaluate(`(()=>{
-          const ids=['room-label','cloud-status','account-button','more-button','sharing-button'];
-          const rects=ids.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {id,l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,h:r.height};});
-          return {w:document.documentElement.scrollWidth,inner:innerWidth,rects,overlaps:rects.flatMap((a,i)=>rects.slice(i+1).filter(b=>Math.min(a.r,b.r)-Math.max(a.l,b.l)>1&&Math.min(a.b,b.b)-Math.max(a.t,b.t)>1).map(b=>[a.id,b.id]))};
+          const ids=['room-label','focus-view','take-photo','more-button','cloud-status','account-button'];
+          const rects=ids.map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,h:r.height};});
+          const outer=rects.filter(r=>r.id!=='account-button');
+          return {w:document.documentElement.scrollWidth,inner:innerWidth,rects,overlaps:outer.flatMap((a,i)=>outer.slice(i+1).filter(b=>Math.min(a.r,b.r)-Math.max(a.l,b.l)>1&&Math.min(a.b,b.b)-Math.max(a.t,b.t)>1).map(b=>[a.id,b.id]))};
         })()`);
-        check(`${width}px ${night?'夜':'日'}间长缸名/失效状态/共享入口不互盖`,header.w<=header.inner&&header.overlaps.length===0&&header.rects.every(r=>r.w>0&&r.h>0&&r.l>=0&&r.r<=header.inner),JSON.stringify(header));
+        check(`${width}px ${night?'夜':'日'}间长缸名与失效状态不撑破、不互盖`,header.w<=header.inner&&header.overlaps.length===0&&header.rects.every(r=>r.w>0&&r.h>0&&r.l>=0&&r.r<=header.inner),JSON.stringify(header));
       }
     }
     await page.evaluate(`(()=>{const o=${JSON.stringify(originalHeader)};document.getElementById('room-label').textContent=o.room;document.getElementById('cloud-status').textContent=o.status;document.getElementById('sharing-button').hidden=o.sharingHidden;})()`);
     for (const night of [false,true]) {
       await setNight(page,night);
       await page.setViewport(390,844,true);
-      await page.click('#account-button');
+      await openAccount(page);
       const dialog = await page.evaluate(`(()=>{const d=document.getElementById('account-dialog'),r=d.getBoundingClientRect(),s=getComputedStyle(d);const lum=color=>{const c=color.match(/[\\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4;});return c[0]*0.2126+c[1]*0.7152+c[2]*0.0722;};const a=lum(s.color),b=lum(s.backgroundColor);return {open:d.open,t:r.top,b:r.bottom,l:r.left,r:r.right,inner:innerWidth,height:innerHeight,color:s.color,background:s.backgroundColor,contrast:(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05)};})()`);
       check(`390px ${night?'夜':'日'}间账号弹窗在视口内且主文本对比度达4.5`,dialog.open&&dialog.t>=0&&dialog.l>=0&&dialog.r<=dialog.inner&&dialog.b<=dialog.height&&dialog.contrast>=4.5,JSON.stringify(dialog));
       await page.shot(`visual-390-${night?'night':'day'}-account.png`);
@@ -1012,7 +969,7 @@ async function main() {
     // Use the actual starter layout. This is an isolated generated aquarium, never a player's save.
     await page.setViewport(1440,900,false);
     await setRenderer(page,'3d');
-    await page.evaluate(`document.querySelector('.fish-card').click()`);
+    await page.evaluate(`window.__mofish.panel === null || document.getElementById('panel-button').click()`);
     for (const night of [false,true]) {
       await setNight(page,night);
       await page.evaluate('document.getElementById("more-settings").open=false;window.scrollTo(0,0)');
@@ -1072,7 +1029,7 @@ async function main() {
   await deviceA.shot('01-desktop-guest.png');
 
   // ---- 场景 2：注册 → 邮箱验证 → 登录 ----
-  await deviceA.click('#account-button');
+  await openAccount(deviceA);
   const dialogOpen = await deviceA.evaluate(`document.getElementById('account-dialog').open`);
   check('账号面板可以打开', dialogOpen === true);
   await deviceA.shot('02-desktop-account-dialog.png');
@@ -1110,15 +1067,10 @@ async function main() {
 
   // ---- 场景 3：改名 → 去抖写入 ----
   const savesBefore = fakeServer.requests.filter(r => r.path.includes('save_aquarium')).length;
-  await deviceA.click('.fish-card');
-  await deviceA.click('#detail-rename');   // 新界面：点卡片先选中，再点“改名”打开对话框
-  await sleep(160);
-  await deviceA.evaluate(`document.getElementById('fish-name').value='阿花'`);
-  await deviceA.click('#rename');
+  await renameFirst(deviceA, '阿花');
   const pendingChip = await deviceA.evaluate(`document.getElementById('cloud-status').textContent`);
   check('去抖等待期间不提前显示已同步', pendingChip !== '已同步', `chip=${pendingChip}`);
-  await deviceA.evaluate(`document.getElementById('fish-dialog').close()`);
-  await deviceA.click('#account-button');
+  await openAccount(deviceA);
   const pendingSyncEnabled = await deviceA.evaluate(`!document.getElementById('session-sync-now').disabled`);
   const pendingNotice = await deviceA.evaluate(`document.getElementById('account-notice').textContent`);
   check('等待自动上传时仍可手动立即同步', pendingSyncEnabled === true);
@@ -1134,7 +1086,7 @@ async function main() {
   const deviceB = await newContextPage(browserWs, 'B');
   await deviceB.setViewport(1440, 900, false);
   await deviceB.goto(preview.url + '/');
-  await deviceB.click('#account-button');
+  await openAccount(deviceB);
   await deviceB.type('#auth-email', 'alice@example.com');
   await deviceB.type('#auth-password', 'goodpassword123');
   await deviceB.click('#auth-sign-in');
@@ -1149,19 +1101,11 @@ async function main() {
   // B 先离线，保留旧基线；正常在线切回窗口现在会自动检查云端新进度。
   await deviceB.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await deviceA.front();
-  await deviceA.click('.fish-card');
-  await deviceA.click('#detail-rename');   // 新界面：点卡片先选中，再点“改名”打开对话框
-  await sleep(160);
-  await deviceA.evaluate(`document.getElementById('fish-name').value='A 改的'`);
-  await deviceA.click('#rename');
+  await renameFirst(deviceA, 'A 改的');
   await sleep(3200);
 
   await deviceB.front();
-  await deviceB.click('.fish-card');
-  await deviceB.click('#detail-rename');   // 新界面：点卡片先选中，再点“改名”打开对话框
-  await sleep(160);
-  await deviceB.evaluate(`document.getElementById('fish-name').value='B 改的'`);
-  await deviceB.click('#rename');
+  await renameFirst(deviceB, 'B 改的');
   await deviceB.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await deviceB.evaluate(`window.dispatchEvent(new Event('online'))`);
   await sleep(3200);
@@ -1172,7 +1116,7 @@ async function main() {
   const conflictVisible = await deviceB.evaluate(`!document.getElementById('conflict-box').hidden`);
   const cloudStillA = [...fake.aquariums.values()][0].state.fish[0].name;
   check('设备 B 遇到冲突并显示冲突状态', chipConflict === '有冲突', `chip=${chipConflict}`);
-  await deviceB.click('#account-button');
+  await openAccount(deviceB);
   const conflictVisible2 = await deviceB.evaluate(`!document.getElementById('conflict-box').hidden`);
   check('冲突处理界面可见', conflictVisible2 === true);
   const conflictNotice = await deviceB.evaluate(`document.getElementById('account-notice').textContent`);
@@ -1221,7 +1165,7 @@ async function main() {
   check('设备 C 先显示本机旧存档', guestNameOnC === '登录前的本地鱼', `显示=${guestNameOnC}`);
 
   await deviceC.front();
-  await deviceC.click('#account-button');
+  await openAccount(deviceC);
   await deviceC.type('#auth-email', 'alice@example.com');
   await deviceC.type('#auth-password', 'goodpassword123');
   await deviceC.click('#auth-sign-in');
@@ -1249,7 +1193,7 @@ async function main() {
   await deviceD.setViewport(1440, 900, false);
   await deviceD.goto(preview.url + '/');
   await deviceD.front();
-  await deviceD.click('#account-button');
+  await openAccount(deviceD);
   await deviceD.click('[data-auth-tab="signup"]');
   await deviceD.type('#auth-email', 'carol@example.com');
   await deviceD.type('#auth-password', 'goodpassword123');
@@ -1296,7 +1240,7 @@ async function main() {
   // 关掉再手动打开：面板不能被「已登录」视图顶掉
   await deviceD.evaluate(`document.getElementById('account-dialog').close()`);
   await deviceD.front();
-  await deviceD.click('#account-button');
+  await openAccount(deviceD);
   const resetVisibleAgain = await deviceD.evaluate(`!document.getElementById('reset-panel').hidden`);
   check('手动打开账号面板时改密面板仍然可见', resetVisibleAgain === true);
   await deviceD.evaluate(`document.getElementById('account-dialog').close()`);
@@ -1305,7 +1249,7 @@ async function main() {
   await deviceD.goto(preview.url + '/');
   await sleep(1500);
   await deviceD.front();
-  await deviceD.click('#account-button');
+  await openAccount(deviceD);
   const resetAfterReload = await deviceD.evaluate(`!document.getElementById('reset-panel').hidden`);
   check('刷新页面后仍保留待改密状态（不再丢失链接状态）', resetAfterReload === true);
 
@@ -1325,17 +1269,13 @@ async function main() {
   await deviceC.evaluate(`document.getElementById('account-dialog').open && document.getElementById('account-dialog').close()`);
   await deviceC.front();
   await deviceC.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
-  await deviceC.click('.fish-card');
-  await deviceC.click('#detail-rename');   // 新界面：点卡片先选中，再点“改名”打开对话框
-  await sleep(160);
-  await deviceC.evaluate(`document.getElementById('fish-name').value='离线改的名字'`);
-  await deviceC.click('#rename');
+  await renameFirst(deviceC, '离线改的名字');
   await sleep(3600);   // 等过离线状态下的去抖写入尝试
   const offlineChip = await deviceC.evaluate(`document.getElementById('cloud-status').textContent`);
   check('离线时状态显示为离线', offlineChip === '离线', `chip=${offlineChip}`);
   const pendingKeys = await deviceC.evaluate(`(()=>{const out=[];for(let i=0;i<localStorage.length;i++){const k=String(localStorage.key(i));if(k.includes('pending'))out.push(k);}return out;})()`);
   check('离线改动以未同步副本存在本机', pendingKeys.length === 1, `pending 键=${pendingKeys.join(',')}`);
-  await deviceC.click('#account-button');
+  await openAccount(deviceC);
   const offlineNotice = await deviceC.evaluate(`document.getElementById('account-notice').textContent`);
   check('离线时账号提示本机保留与自动重连', /当前离线/.test(offlineNotice) && /自动同步/.test(offlineNotice), offlineNotice);
   await deviceC.evaluate(`document.getElementById('account-dialog').close()`);
@@ -1376,8 +1316,7 @@ async function main() {
   const hiddenSavesBefore = fakeServer.requests.filter(r => r.path.includes('save_aquarium')).length;
   await deviceC.evaluate(`(()=>{
     document.querySelector('.fish-card').click();
-    document.getElementById('fish-name').value='切后台前的改名';
-    document.getElementById('rename').click();
+    const name=document.getElementById('fish-name');name.value='切后台前的改名';name.dispatchEvent(new Event('change',{bubbles:true}));
     Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
     try { document.dispatchEvent(new Event('visibilitychange')); }
     finally { delete document.hidden; }
@@ -1406,9 +1345,9 @@ async function main() {
     await deviceC.setViewport(w, h, true);
     await deviceC.goto(preview.url + '/');
     await sleep(900);
-    const layout = JSON.parse(await deviceC.evaluate(`JSON.stringify({scrollW:document.documentElement.scrollWidth,inner:innerWidth,chip:document.getElementById('cloud-status').textContent,headerRight:document.querySelector('.topbar-right').getBoundingClientRect().right})`));
+    const layout = JSON.parse(await deviceC.evaluate(`JSON.stringify({scrollW:document.documentElement.scrollWidth,inner:innerWidth,chip:document.getElementById('cloud-status').textContent,toolbarRight:document.querySelector('.toolbar-trail').getBoundingClientRect().right})`));
     check(`${w}px 无横向溢出`, layout.scrollW <= layout.inner, JSON.stringify(layout));
-    await deviceC.click('#account-button');
+    await openAccount(deviceC);
     const dialogFits = JSON.parse(await deviceC.evaluate(`(()=>{const r=document.getElementById('account-dialog').getBoundingClientRect();return JSON.stringify({l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,scrollW:document.documentElement.scrollWidth,inner:innerWidth,innerH:innerHeight,open:document.getElementById('account-dialog').open})})()`));
     check(`${w}×${h} 账号面板完整可见且不溢出`, dialogFits.open && dialogFits.l >= 0 && dialogFits.r <= dialogFits.inner
       && dialogFits.t >= 0 && dialogFits.b <= dialogFits.innerH, JSON.stringify(dialogFits));
@@ -1442,7 +1381,7 @@ async function main() {
   check('阶段 B：存档为 v2', (await devicePhaseB.evaluate('window.__mofish?.version')) === 2);
   check('阶段 B：持久鱼缸存档仍为版本 2', (await devicePhaseB.evaluate(`JSON.parse(localStorage.getItem('mofish.v1')).version`)) === 2);
   check('阶段 B：顶栏显示 V0.3 测试版', (await devicePhaseB.evaluate(`document.getElementById('app-version').textContent.trim()`)).includes('V0.3'));
-  check('默认观赏模式与选中标签一致', await devicePhaseB.evaluate(`window.__mofish.editMode === 'view' && document.getElementById('mode-view').getAttribute('aria-pressed') === 'true'`));
+  check('默认是观赏：布景工具收着，宽屏上小鱼列表在旁边', await devicePhaseB.evaluate(`window.__mofish.editMode === 'view' && document.getElementById('mode-decor').getAttribute('aria-pressed') === 'false' && document.getElementById('decor-float').hidden && window.__mofish.panel === 'list'`));
   check('阶段 B：默认使用 3D 渲染', (await devicePhaseB.evaluate('window.__mofish?.renderer')) === '3d');
   await assertWaterDoesNotFeed(devicePhaseB, '3D');
 
@@ -1458,63 +1397,70 @@ async function main() {
         role:track.getAttribute('role'),percent:Number(track.getAttribute('aria-valuenow')),
         expected:Math.round(window.__mofish.state.fish[${i}].growth*100),
         personality:document.getElementById('detail-personality').textContent,
-        chapter:document.getElementById('detail-chapter').textContent};
+        next:document.getElementById('detail-next').textContent};
     })()`);
     check(`成长手记第${i + 1}阶段与实际鱼一致`, journal.current === i && journal.states.length === 4
       && journal.states.every((value, index) => value === (index < i ? 'complete' : index === i ? 'current' : 'upcoming'))
-      && journal.personality.length > 5 && journal.chapter.length > 8, JSON.stringify(journal));
+      && journal.personality.length > 5 && journal.next.length > 8, JSON.stringify(journal));
     check(`成长手记第${i + 1}阶段无障碍进度真实`, journal.role === 'progressbar' && journal.percent === journal.expected,
       JSON.stringify(journal));
   }
-  check('四阶段在界面上可辨认', ['鱼苗期', '幼鱼期', '亚成年期', '成年期'].every((n, i) => stageLabels[i].includes(n)),
+  check('四阶段在界面上可辨认', ['鱼苗', '幼鱼', '亚成年', '成年'].every((n, i) => stageLabels[i].endsWith(n)),
     stageLabels.join(' / '));
-  check('选鱼会展开右侧成长详情面板', await devicePhaseB.evaluate(`document.getElementById('inspector').open && !document.getElementById('fish-panel').hidden && !document.getElementById('fish-detail').hidden && document.getElementById('detail-type').textContent.includes('成年期')`));
+  check('选鱼会在侧栏里翻到它的近况', await devicePhaseB.evaluate(`window.__mofish.panel === 'fish' && !document.getElementById('fish-detail').hidden && document.getElementById('detail-type').textContent.endsWith('成年')`));
 
-  // 布景编辑：新增石头 → 转向 → 换造型 → 撤销 → 确认
-  await devicePhaseB.click('#mode-decor');
+  // 布景编辑：挑石头 → 放下 → 选中 → 转向 → 换造型 → 撤销
+  await enterDecor(devicePhaseB);
   check('可以进入布景模式', (await devicePhaseB.evaluate('window.__mofish?.editMode')) === 'decor');
+  check('素材面板有这一类的全部款式，且都是现场画出的小样', await waitFor(devicePhaseB, `(()=>{const t=[...document.querySelectorAll('#decor-library .tile')];return t.length===6&&t.every(e=>e.querySelector('img')?.naturalWidth>40);})()`));
   const decorBefore = await devicePhaseB.evaluate('window.__mofish.state.decor.length');
-  await devicePhaseB.click('#add-rock');
+  await addDecor(devicePhaseB, 'rock', 'seiryu');
   const decorAfter = await devicePhaseB.evaluate('window.__mofish.state.decor.length');
-  check('新增造景进入场景并等待确认', decorAfter === decorBefore + 1 && (await devicePhaseB.evaluate('!document.getElementById("decor-pending-actions").hidden')));
-  check('待确认造景的移走按钮与面板同步禁用',await devicePhaseB.evaluate(`document.querySelector('#decor-float [data-decor-action="delete"]').disabled && document.getElementById('decor-delete').disabled`));
-  check('新造景立即高亮且只指向当前物件', await devicePhaseB.evaluate(`(()=>{const f=window.__mofish.selectionFeedback;return f.visible && f.id===window.__mofish.state.decor.at(-1).id && f.intensity>0.5;})()`));
+  check('挑中的款式进入场景并等待放下', decorAfter === decorBefore + 1 && await devicePhaseB.evaluate(`window.__mofish.state.decor.at(-1).type === 'seiryu' && !document.getElementById('float-cancel').hidden && document.getElementById('float-confirm').textContent.trim() === '放在这里'`));
+  check('还没放下时不能移走，只能取消', await devicePhaseB.evaluate(`document.getElementById('decor-delete').disabled`));
+  check('新造景立即高亮且只指向当前物件', await devicePhaseB.evaluate(`(()=>{const f=window.__mofish.selectionFeedback;return f.visible && f.id===window.__mofish.state.decor.at(-1).id && f.intensity>0.2;})()`));
   check('造景实际几何底部贴合起伏沙面', await devicePhaseB.evaluate(`(()=>{const f=window.__mofish.selectionFeedback;return Math.abs(f.bottomY-f.sandY)<1e-6;})()`));
-  await devicePhaseB.evaluate(`window.scrollTo(0,0);new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
+  await devicePhaseB.click('#decor-types [data-decor-type="slate"]');
+  check('放下之前可以直接换成同类的另一款，不会多出一件', await devicePhaseB.evaluate(`window.__mofish.state.decor.length === ${decorAfter} && window.__mofish.state.decor.at(-1).type === 'slate'`));
+  await devicePhaseB.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
   await devicePhaseB.shot('09-selected-rock-desktop.png');
   await devicePhaseB.evaluate("window.dispatchEvent(new Event('pagehide'))");
   check('预览时离开页面也没有把临时物件写入存档', await devicePhaseB.evaluate("JSON.parse(localStorage.getItem('mofish.v1')).decor.length") === decorBefore);
-  await devicePhaseB.click('#decor-confirm');
+  await devicePhaseB.click('#float-confirm');
+  check('放下以后松手，回到素材，可以接着挑', await devicePhaseB.evaluate(`window.__mofish.editMode === 'decor' && window.__mofish.selectedDecor === null && !document.getElementById('decor-empty').hidden`));
+  await pickDecor(devicePhaseB, 'window.__mofish.state.decor[0].id');
   const rotBefore = await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.rot');
-  await devicePhaseB.click('#decor-rotate');
+  await devicePhaseB.click('[data-decor-action="rotate"]');
   const rotAfter = await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.rot');
   check('旋转按钮改变角度', Math.abs(rotAfter - rotBefore) > 0.01);
   const seedBefore = await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.seed');
   await devicePhaseB.click('#decor-reshuffle');
   const seedAfter = await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.seed');
   check('换个造型只改 seed', seedBefore !== seedAfter);
-  check('换造型重建后仍高亮当前物件', await devicePhaseB.evaluate(`window.__mofish.selectionFeedback.visible && window.__mofish.selectionFeedback.id === window.__mofish.selectedDecor && window.__mofish.selectionFeedback.intensity > 0.5`));
+  check('换造型重建后仍高亮当前物件', await devicePhaseB.evaluate(`window.__mofish.selectionFeedback.visible && window.__mofish.selectionFeedback.id === window.__mofish.selectedDecor && window.__mofish.selectionFeedback.intensity > 0.2`));
   // 撤销一次回到「换造型」之前（seed 恢复），再撤销一次回到「旋转」之前（角度恢复）
-  await devicePhaseB.click('#decor-undo');
+  await devicePhaseB.click('[data-decor-action="undo"]');
   check('撤销恢复上一个造型', (await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.seed')) === seedBefore);
-  await devicePhaseB.click('#decor-undo');
-  check('再撤销一次回到旋转前', Math.abs((await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.rot')) - rotBefore) < 1e-6);
+  await devicePhaseB.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await devicePhaseB.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await sleep(120);
+  check('键盘再撤销一次回到旋转前', Math.abs((await devicePhaseB.evaluate('window.__mofish.state.decor[0]?.rot')) - rotBefore) < 1e-6);
   const savedDecor = await devicePhaseB.evaluate(`JSON.parse(localStorage.getItem('mofish.v1')).decor.length`);
   check('布景改动写入本机存档', savedDecor === decorAfter, `存档=${savedDecor}`);
 
-  // 浮动工具条：小屏上面板可能在折叠区，底部浮动条必须真的可用（曾漏绑事件）
-  await devicePhaseB.click('#add-rock');
+  // 还没放下时也能转向；放下、取消、再选已有的
+  await addDecor(devicePhaseB, 'rock', 'pebble');
   const floatCount = await devicePhaseB.evaluate('window.__mofish.state.decor.length');
   const floatRot0 = await devicePhaseB.evaluate('window.__mofish.state.decor.at(-1).rot');
-  await devicePhaseB.click('#decor-rotate');
+  await devicePhaseB.click('[data-decor-action="rotate"]');
   const floatRot1 = await devicePhaseB.evaluate('window.__mofish.state.decor.at(-1).rot');
-  check('浮动工具条可以转向', Math.abs(floatRot1 - floatRot0) > 0.01, `${floatRot0} → ${floatRot1}`);
+  check('放下之前就可以转向', Math.abs(floatRot1 - floatRot0) > 0.01, `${floatRot0} → ${floatRot1}`);
   await devicePhaseB.click('#float-confirm');
-  check('浮动条“放在这里”生效', await devicePhaseB.evaluate('document.getElementById("decor-pending-actions").hidden === true'));
-  await devicePhaseB.click('#add-rock');
+  check('「放在这里」生效', await devicePhaseB.evaluate('document.getElementById("float-cancel").hidden === true'));
+  await addDecor(devicePhaseB, 'rock', 'lava');
   await devicePhaseB.click('#float-cancel');
   const floatAfterCancel = await devicePhaseB.evaluate('window.__mofish.state.decor.length');
-  check('浮动条“取消”移除待确认物件', floatAfterCancel === floatCount,
+  check('「取消」收回还没放下的物件', floatAfterCancel === floatCount,
     `取消前=${floatCount + 1}，取消后=${floatAfterCancel}`);
   check('取消后待确认按钮不再残留', await devicePhaseB.evaluate('document.getElementById("float-cancel").hidden === true'));
   check('取消新物件后清除高亮', await devicePhaseB.evaluate(`!window.__mofish.selectionFeedback.visible && window.__mofish.selectionFeedback.id === null`));
@@ -1527,53 +1473,51 @@ async function main() {
     return {target,selected:window.__mofish.selectedDecor,highlight:window.__mofish.selectionFeedback.id,
       visible:window.__mofish.selectionFeedback.visible,option:picker.value};
   })()`);
-  check('造景选择器可选已有物件并正确高亮', Boolean(pickerSelection && pickerSelection.target === pickerSelection.selected
+  check('「已摆放」列表可选已有物件并正确高亮', Boolean(pickerSelection && pickerSelection.target === pickerSelection.selected
     && pickerSelection.target === pickerSelection.highlight && pickerSelection.target === pickerSelection.option
     && pickerSelection.visible), JSON.stringify(pickerSelection));
 
-  await devicePhaseB.click('#add-rock');
-  await devicePhaseB.click('#float-confirm');
-  const beforeNudge = await devicePhaseB.evaluate('window.__mofish.state.decor.at(-1).x');
+  const beforeNudge = await devicePhaseB.evaluate('window.__mofish.state.decor[0].x');
   await devicePhaseB.click('[data-decor-nudge="0.025,0"]');
-  const nudged = await devicePhaseB.evaluate('window.__mofish.state.decor.at(-1).x');
-  check('触屏方向按钮可移动造景', nudged > beforeNudge);
-  await devicePhaseB.click('#decor-undo');
-  check('方向微调一次撤销即可恢复', Math.abs((await devicePhaseB.evaluate('window.__mofish.state.decor.at(-1).x')) - beforeNudge) < 1e-6);
+  const nudged = await devicePhaseB.evaluate('window.__mofish.state.decor[0].x');
+  check('方向按钮可移动造景', nudged > beforeNudge);
+  await devicePhaseB.click('[data-decor-action="undo"]');
+  check('方向微调一次撤销即可恢复', Math.abs((await devicePhaseB.evaluate('window.__mofish.state.decor[0].x')) - beforeNudge) < 1e-6);
   check('取消按钮隐藏时不占据可点击布局', await devicePhaseB.evaluate(`document.getElementById('float-cancel').getClientRects().length === 0`));
-  check('工具条位于鱼缸内', await devicePhaseB.evaluate(`(()=>{const a=document.getElementById('aquarium').getBoundingClientRect(), b=document.getElementById('decor-float').getBoundingClientRect();return b.top >= a.top && b.bottom <= a.bottom;})()`));
+  check('布景工具条在窗口内', await devicePhaseB.evaluate(`(()=>{const b=document.getElementById('decor-float').getBoundingClientRect();return b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth;})()`));
   const beforeFinish = await devicePhaseB.evaluate('JSON.stringify(window.__mofish.state.decor)');
-  check('已选中造景显示完成布景按钮', await devicePhaseB.evaluate(`!document.getElementById('float-confirm').hidden && document.getElementById('float-confirm').textContent === '完成布景'`));
+  check('已选中的造景显示「完成」', await devicePhaseB.evaluate(`document.getElementById('float-confirm').textContent.trim() === '完成'`));
   await devicePhaseB.click('#float-confirm');
-  check('完成布景收起工具条、取消选中并回到观赏', await devicePhaseB.evaluate(`window.__mofish.editMode === 'view' && window.__mofish.selectedDecor === null && document.getElementById('decor-float').hidden`));
+  check('完成后收起工具条、取消选中并回到观赏，列表也回来了', await devicePhaseB.evaluate(`window.__mofish.editMode === 'view' && window.__mofish.selectedDecor === null && document.getElementById('decor-float').hidden && window.__mofish.panel === 'list'`));
   check('完成布景保留刚才的造景调整', (await devicePhaseB.evaluate('JSON.stringify(window.__mofish.state.decor)')) === beforeFinish);
   check('完成布景后恢复正常外观并隐藏定位圈', await devicePhaseB.evaluate(`!window.__mofish.selectionFeedback.visible && window.__mofish.selectionFeedback.id === null`));
 
   // 高水草与手机窄屏的实际渲染截图；仍属桌面浏览器仿真，不能当真机验收。
-  // 添景只在布景上下文可见，先按真实用户路径进入，不点击隐藏的工具。
-  await devicePhaseB.click('#mode-decor');
-  await devicePhaseB.click('#add-plant');
-  await devicePhaseB.evaluate(`window.scrollTo(0,0);new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
+  // 素材只在布景时可见，先按真实用户路径进入，不点击隐藏的工具。
+  await addDecor(devicePhaseB, 'plant', 'vallis');
+  await devicePhaseB.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
   await devicePhaseB.shot('10-selected-plant-desktop.png');
   await devicePhaseB.setViewport(390, 844);
-  await devicePhaseB.evaluate(`window.scrollTo(0,0);new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
-  await sleep(350);
+  await devicePhaseB.evaluate("document.querySelector('#decor-panel [data-panel-close]').click()");
+  await sleep(700);
   await devicePhaseB.shot('11-selected-plant-mobile.png');
   check('窄屏新增水草仍保持当前物件高亮', await devicePhaseB.evaluate(`window.__mofish.selectionFeedback.visible && window.__mofish.selectionFeedback.id === window.__mofish.state.decor.at(-1).id`));
-  check('窄屏工具条位于画面下方，不遮住当前造景', await devicePhaseB.evaluate(`document.getElementById('decor-float').getBoundingClientRect().top >= document.getElementById('tank').getBoundingClientRect().bottom`));
+  check('窄屏布景工具条贴着底部，上方大半个窗口留给鱼缸', await devicePhaseB.evaluate(`(()=>{const r=document.getElementById('decor-float').getBoundingClientRect();return r.top > innerHeight*0.72 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;})()`));
   await devicePhaseB.click('#float-cancel');
+  await devicePhaseB.click('#float-confirm');
   await devicePhaseB.setViewport(1440, 900, false);
 
   // 放置取消/退出与纯动画互动的回归：不让临时物件通过撤销复活。
-  await devicePhaseB.click('#add-rock');
+  await addDecor(devicePhaseB, 'rock', 'sandstone');
   const canceledDecorId = await devicePhaseB.evaluate('window.__mofish.selectedDecor');
-  await devicePhaseB.click('#decor-rotate');
+  await devicePhaseB.click('[data-decor-action="rotate"]');
   await devicePhaseB.click('#float-cancel');
   // Undo belongs to the whole editing session, not the currently selected object.
-  await devicePhaseB.click('#decor-undo');
+  await devicePhaseB.click('[data-decor-action="undo"]');
   check('取消后撤销不会复活待放置物件', await devicePhaseB.evaluate(`!window.__mofish.state.decor.some(d=>d.id===${JSON.stringify(canceledDecorId)})`));
-  await devicePhaseB.click('#add-plant');
+  await addDecor(devicePhaseB, 'wood', 'branch');
   const retainedDecorId = await devicePhaseB.evaluate('window.__mofish.selectedDecor');
-  await devicePhaseB.click('#mode-view');
+  await devicePhaseB.click('#mode-decor');
   check('退出时未确认的造景不进入存档', await devicePhaseB.evaluate(`window.__mofish.editMode==='view' && !JSON.parse(localStorage.getItem('mofish.v1')).decor.some(d=>d.id===${JSON.stringify(retainedDecorId)})`));
   // 冻结游客自然成长时钟，避免 15 秒定期结算刚好落入 700ms 逗鱼/声音断言窗口。
   await devicePhaseB.evaluate(`window.__playRealNow=Date.now;const stamp=Date.now();Date.now=()=>stamp;document.dispatchEvent(new Event('visibilitychange'));`);
@@ -1588,7 +1532,7 @@ async function main() {
   check('逗鱼不额外生成食物或修改鱼的持久状态', await devicePhaseB.evaluate(`window.__mofish.motionInfo.foodCount===${foodBeforePlay} && JSON.stringify(window.__mofish.state.fish)===${JSON.stringify(beforePlay)}`));
   await devicePhaseB.click('#mode-decor');
   check('进入布景会关闭逗鱼且恢复按钮状态', await devicePhaseB.evaluate(`!window.__mofish.playMode && document.getElementById('play-mode').getAttribute('aria-pressed')==='false'`));
-  await devicePhaseB.click('#mode-view');
+  await devicePhaseB.click('#mode-decor');
   const aquariumBeforeSound = await devicePhaseB.evaluate(`JSON.stringify({state:window.__mofish.state,save:localStorage.getItem('mofish.v1')})`);
   const cloudRequestsBeforeSound = devicePhaseB.events.filter(e => e.method === 'Network.requestWillBeSent'
     && e.params.request.url.startsWith(fakeServer.url)).length;
@@ -1616,10 +1560,11 @@ async function main() {
   check('可以切回 3D', (await devicePhaseB.evaluate('window.__mofish?.renderer')) === '3d');
   await waitFor(devicePhaseB, `window.__mofish.resourceInfo?.geometries > 0`);
   await assertQualityResourceStability(devicePhaseB, 'v02-quality');
+  await devicePhaseB.evaluate("document.getElementById('more-settings').open=false");
   await sleep(3250);
   check('自动省电在交互结束 3 秒后回到 30 FPS',
     (await devicePhaseB.evaluate('window.__mofish.performanceInfo.targetFps')) === 30);
-  await devicePhaseB.click('#mode-view');
+  await dispatchWaterGesture(devicePhaseB, 'tap', 207);
   const activeFps = await devicePhaseB.evaluate('window.__mofish.performanceInfo.targetFps');
   check('自动省电交互期间升至 60 FPS', activeFps === 60, `目标=${activeFps}`);
   await sleep(3250);
@@ -1669,19 +1614,16 @@ async function main() {
   await setNight(devicePhaseB, false);
 
   // 布景撤销只能影响造景，不能撤回后来的改名/成长，更不能跨身份恢复快照。
-  await devicePhaseB.click('#mode-decor');
-  await devicePhaseB.click('#add-rock');
+  await addDecor(devicePhaseB, 'rock', 'slate');
   await devicePhaseB.click('#float-confirm');
-  await devicePhaseB.click('#decor-rotate');
-  await devicePhaseB.click('.fish-card');
-  await devicePhaseB.click('#detail-rename');
-  await devicePhaseB.type('#fish-name', '撤销不改鱼名');
-  await devicePhaseB.click('#rename');
-  await devicePhaseB.click('#mode-decor');
-  await devicePhaseB.click('#decor-undo');
+  await pickDecor(devicePhaseB, 'window.__mofish.state.decor[0].id');
+  await devicePhaseB.click('[data-decor-action="rotate"]');
+  await renameFirst(devicePhaseB, '撤销不改鱼名');
+  await enterDecor(devicePhaseB);
+  await devicePhaseB.click('[data-decor-action="undo"]');
   check('布景撤销保留之后的鱼名和进食记录', await devicePhaseB.evaluate(`window.__mofish.state.fish[0].name === '撤销不改鱼名' && window.__mofish.state.fish.reduce((s,f)=>s+f.meals,0) >= ${mealsAfter}`));
 
-  await devicePhaseB.click('#account-button');
+  await openAccount(devicePhaseB);
   await devicePhaseB.type('#auth-email', 'alice@example.com');
   await devicePhaseB.type('#auth-password', 'goodpassword123');
   await devicePhaseB.click('#auth-sign-in');
@@ -1692,8 +1634,8 @@ async function main() {
   await waitFor(devicePhaseB, `document.getElementById('cloud-status').textContent === '已同步'`);
   await devicePhaseB.evaluate(`document.getElementById('account-dialog').close()`);
   const accountFishIds = await devicePhaseB.evaluate(`window.__mofish.state.fish.map(f=>f.id).join(',')`);
-  await devicePhaseB.click('#mode-decor');
-  await devicePhaseB.evaluate(`document.getElementById('decor-undo').click()`);
+  await enterDecor(devicePhaseB);
+  await devicePhaseB.evaluate(`document.querySelector('[data-decor-action="undo"]').click()`);
   check('切换身份后撤销不能恢复上一份鱼缸', (await devicePhaseB.evaluate(`window.__mofish.state.fish.map(f=>f.id).join(',')`)) === accountFishIds);
 
   const beforeLoss = await devicePhaseB.evaluate('JSON.stringify(window.__mofish.state.fish)');

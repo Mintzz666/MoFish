@@ -427,6 +427,12 @@ async function consoleErrors(page) {
   return errors;
 }
 
+/** 布景按钮是开关：在布景里再点一次就回到看鱼。 */
+async function leaveDecor(page) {
+  await evaluate(page, `window.__mofish.editMode === 'decor' && document.getElementById('mode-decor').click()`);
+  await waitFor(page, `window.__mofish.editMode === 'view'`);
+}
+
 async function warmup(page, seconds) {
   console.log(`  预热 ${seconds}s；页面保持前台，鱼缸在视口内`);
   await sleep(seconds * 1000);
@@ -575,7 +581,7 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
       && window.__mofish.selectedDecor === window.__mofish.state.decor[0].id
       && window.__mofish.performanceInfo.frames >= ${selectionFrame + 2}`);
     const selected = await captureAppSnapshot(page);
-    await evaluate(page, `document.getElementById('mode-view').click()`);
+    await leaveDecor(page);
     const highFrame = await evaluate(page, `(() => {
       const q=document.getElementById('quality');
       q.value='high';
@@ -701,7 +707,7 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
 
     async function selectOriginalDecor() {
       if (await evaluate(page, `window.__mofish.renderer`) !== '3d') throw new Error('造景换型前没有恢复到 3D');
-      await evaluate(page, `document.getElementById('mode-decor').click()`);
+      await evaluate(page, `window.__mofish.editMode !== 'decor' && document.getElementById('mode-decor').click()`);
       await waitFor(page, `window.__mofish?.editMode === 'decor' && Boolean(document.getElementById('decor-picker'))`);
       await evaluate(page, `(() => {
         const picker=document.getElementById('decor-picker');
@@ -721,7 +727,7 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
         const item=window.__mofish?.state?.decor?.find(item=>item.id===${JSON.stringify(targetDecor.id)});
         return item && item.seed !== ${oldSeed} ? {seed:item.seed} : null;
       })()`);
-      await evaluate(page, `document.getElementById('decor-undo').click()`);
+      await evaluate(page, `document.querySelector('[data-decor-action="undo"]').click()`);
       const restored = await waitFor(page, `JSON.stringify(window.__mofish.state.decor) === ${JSON.stringify(initialDecorJson)}`);
       if (!restored) throw new Error(`第 ${index} 次换型撤销没有恢复完整 decor JSON`);
       const selected = await evaluate(page, `window.__mofish.selectedDecor`);
@@ -748,7 +754,7 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
     if (finalStateJson !== initialDecorJson) throw new Error('soak 最终 decor JSON 与初始存档不一致');
     if (await evaluate(page, `window.__mofish.renderer`) !== '3d') throw new Error('soak 结束时渲染器不是 3D');
     if (await evaluate(page, `window.__mofish.quality`) !== 'auto') await setQuality('auto');
-    if (await evaluate(page, `window.__mofish.editMode`) !== 'view') await evaluate(page, `document.getElementById('mode-view').click()`);
+    await leaveDecor(page);
     const finalPolicy = await waitForAutoStability();
     const finalBeforeGc = await captureAppSnapshot(page);
     await page.send('HeapProfiler.collectGarbage');

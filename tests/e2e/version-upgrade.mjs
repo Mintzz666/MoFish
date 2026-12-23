@@ -235,6 +235,20 @@ function connectCdp(wsUrl, { pageDomains = true } = {}) {
   return page;
 }
 
+/** 小鱼列表在侧栏里：布景时先完成，收起时先打开。 */
+async function openList(page) {
+  await page.evaluate("window.__mofish.editMode==='decor' && document.getElementById('mode-decor').click()");
+  if (await page.evaluate("window.__mofish.panel") === 'fish') await page.click('#panel-back');
+  else if (await page.evaluate("window.__mofish.panel") !== 'list') await page.click('#panel-button');
+  await waitFor(page, "window.__mofish.panel==='list'");
+}
+async function addDecor(page, kind, type) {
+  if (await page.evaluate("window.__mofish.editMode") !== 'decor') await page.click('#mode-decor');
+  await waitFor(page, "window.__mofish.panel==='decor'");
+  await page.click(`[data-decor-kind="${kind}"]`);
+  await page.click(`#decor-library [data-decor-type="${type}"]`);
+}
+
 async function waitFor(page, expression, { timeoutMs = 20000, intervalMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastError = '';
@@ -386,6 +400,7 @@ async function createTestAccount(fakeServer, fake, page) {
   if (!user) throw new Error('本地假 Supabase 未记录新账号。');
   user.confirmed = true;
 
+  await openList(page);
   await page.click('#account-button');
   await waitFor(page, 'document.getElementById("account-dialog")?.open === true');
   await page.type('#auth-email', email);
@@ -394,7 +409,7 @@ async function createTestAccount(fakeServer, fake, page) {
   await waitFor(page,
     'document.getElementById("session-panel")?.hidden === false && document.getElementById("cloud-status")?.textContent.trim() === "已同步"',
     { timeoutMs: 60000 });
-  await page.click('#account-dialog .close');
+  await page.click('#account-dialog [data-close]');
   await waitFor(page, 'document.getElementById("account-dialog")?.open === false');
   return user;
 }
@@ -973,8 +988,7 @@ async function main() {
 
     const decorCountBeforePending = await tabA.evaluate('window.__mofish.state.decor.length');
     const remoteDecorCountBeforePending = remoteRow.state.decor.length;
-    await tabA.click('#mode-decor');
-    await tabA.click('#add-rock');
+    await addDecor(tabA, 'rock', 'seiryu');
     await waitFor(tabA, `window.__mofish?.state.decor.length===${decorCountBeforePending + 1}
       && document.getElementById('float-cancel')?.hidden===false`);
     const pendingDecor = await tabA.evaluate(`({
@@ -1028,7 +1042,7 @@ async function main() {
     await tabA.click('#update-button');
     await waitFor(tabA, 'document.body.inert===true && document.getElementById("update-button")?.disabled===true');
     const countWhileFlushWaits = await tabA.evaluate('window.__mofish.state.decor.length');
-    await tabA.click('#add-plant', { ignoreHit: true });
+    await tabA.click('#decor-library .tile', { ignoreHit: true });
     const afterInertClickCount = await tabA.evaluate('window.__mofish.state.decor.length');
     check('同步等待期间 body.inert 锁定新增物件交互',
       afterInertClickCount === countWhileFlushWaits && afterInertClickCount === confirmedDecorCount,
@@ -1062,8 +1076,7 @@ async function main() {
       fakeServer.requests.filter(request => request.path.startsWith('/rest/v1/rpc/save_aquarium')).length === savesBeforeFlushGate
         && remoteRow.state.decor.length === remoteDecorCountBeforePending,
       `save requests=${fakeServer.requests.filter(request => request.path.startsWith('/rest/v1/rpc/save_aquarium')).length - savesBeforeFlushGate}; server decor count=${remoteRow.state.decor.length}`);
-    await tabA.click('#mode-decor');
-    await tabA.click('#add-plant');
+    await addDecor(tabA, 'plant', 'vallis');
     await waitFor(tabA, `window.__mofish?.state.decor.length===${confirmedDecorCount + 1}
       && document.getElementById('float-cancel')?.hidden===false`);
     await tabA.click('#float-cancel');
@@ -1078,12 +1091,13 @@ async function main() {
     await waitFor(tabA, 'navigator.onLine === false');
     const offlineAtB = await tabB.evaluate('navigator.onLine');
     check('第二个同源标签仍可联网用于独立更新选择', offlineAtB === true, `tab B online=${offlineAtB}`);
+    await openList(tabA);
     await tabA.click('.fish-card');
     await tabA.click('#detail-rename');
-    await waitFor(tabA, 'document.getElementById("fish-dialog")?.open === true');
+    await waitFor(tabA, 'document.activeElement?.id === "fish-name"');
     const editedName = `离线保留-${randomUUID().slice(0, 5)}`;
     await tabA.type('#fish-name', editedName);
-    await tabA.click('#rename');
+    await tabA.evaluate("document.getElementById('fish-name').blur()");
     await waitFor(tabA, `window.__mofish?.state.fish.some(f=>f.name===${JSON.stringify(editedName)})`);
     const pendingStorage = await tabA.evaluate(`(()=>{
       const uid=${JSON.stringify(user.id)};

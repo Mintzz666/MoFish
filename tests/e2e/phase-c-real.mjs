@@ -267,7 +267,16 @@ async function newContextPage(browser, label, previewUrl) {
   return page;
 }
 
+/** 账号入口和鱼都在小鱼列表里，先把列表打开。 */
+async function openList(page) {
+  const panel = await page.evaluate('window.__mofish.panel');
+  if (panel === 'fish') await page.click('#panel-back');
+  else if (panel !== 'list') await page.click('#panel-button');
+  await waitFor(page, 'window.__mofish.panel === "list"', `${page.label} fish list open`);
+}
+
 async function typeAndClickLogin(page, account) {
+  await openList(page);
   await page.click('#account-button');
   await waitFor(page, 'document.getElementById("account-dialog")?.open === true', `${page.label} account dialog`);
   await page.type('#auth-email', account.email);
@@ -584,13 +593,14 @@ async function run() {
 
   stage = 'cross-member synchronization';
   const ownerFishName = `C-${randomUUID().slice(0, 8)}`;
+  await openList(ownerPage);
   await ownerPage.click('.fish-card');
+  await waitFor(ownerPage, 'window.__mofish.panel === "fish"', 'fish page open');
   await ownerPage.click('#detail-rename');
-  await waitFor(ownerPage, 'document.getElementById("fish-dialog")?.open === true', 'fish rename dialog');
   await ownerPage.type('#fish-name', ownerFishName);
-  await ownerPage.click('#rename');
+  await ownerPage.evaluate('(()=>{const i=document.getElementById("fish-name");i.dispatchEvent(new Event("change",{bubbles:true}));i.blur();})()');
   await waitFor(ownerPage,
-    `window.__mofish.state.fish.some(f=>f.name===${JSON.stringify(ownerFishName)}) && document.getElementById("fish-dialog")?.open === false`,
+    `window.__mofish.state.fish.some(f=>f.name===${JSON.stringify(ownerFishName)})`,
     'owner fish rename saved');
   await waitFor(editorPage,
     `window.__mofish.state.fish.some(f=>f.name===${JSON.stringify(ownerFishName)})`,
@@ -619,17 +629,20 @@ async function run() {
   await waitFor(ownerPage, 'window.__mofish.renderer === "3d"', 'desktop 3D renderer ready', 90_000);
   requireCheck('桌面页面可切换到 3D 渲染', true);
   await ownerPage.click('#mode-decor');
-  await ownerPage.click('#add-rock');
-  await waitFor(ownerPage, 'document.getElementById("float-confirm")?.hidden === false', 'new decor placement pending');
-  await ownerPage.click('#mode-view');
-  await waitFor(ownerPage, `window.__mofish.state.decor.length === ${decorCountBefore + 1}`, 'new decor committed on owner');
+  await waitFor(ownerPage, 'window.__mofish.editMode === "decor"', 'decor mode open');
+  await ownerPage.click('[data-decor-kind="rock"]');
+  await ownerPage.click('#decor-library [data-decor-type]');
+  await waitFor(ownerPage, 'document.getElementById("float-cancel")?.hidden === false', 'new decor placement pending');
+  await ownerPage.click('#float-confirm');
+  await waitFor(ownerPage, `window.__mofish.state.decor.length === ${decorCountBefore + 1} && document.getElementById("float-cancel")?.hidden === true`, 'new decor committed on owner');
   const newDecorId = await ownerPage.evaluate('window.__mofish.state.decor.at(-1)?.id');
   await waitFor(editorPage,
     `window.__mofish.state.decor.some(item=>item.id===${JSON.stringify(newDecorId)})`,
     'editor receives new decor');
-  requireCheck('主人新增造景退出布景后也会保存并同步到编辑成员', Boolean(newDecorId));
+  requireCheck('主人放下新造景后会保存并同步到编辑成员', Boolean(newDecorId));
 
-  await ownerPage.click('#mode-view');
+  await ownerPage.click('#mode-decor');
+  await waitFor(ownerPage, 'window.__mofish.editMode === "view"', 'decor mode closed');
   const desktopShot = path.join(SCREENSHOTS_DIR, `desktop-3d-shared-${RUN_ID}.png`);
   await ownerPage.shot(desktopShot);
   screenshotPaths.desktop3d = path.relative(repo, desktopShot);
@@ -649,7 +662,7 @@ async function run() {
 
   await editorPage.front();
   await waitFor(editorPage,
-    'document.getElementById("add-rock")?.disabled === true && document.getElementById("night")?.disabled === true && document.getElementById("detail-rename")?.disabled === true',
+    'document.getElementById("mode-decor")?.disabled === true && document.getElementById("add-fish")?.disabled === true && document.getElementById("night")?.disabled === true && document.getElementById("detail-rename")?.disabled === true',
     'editor write controls disabled after viewer role', 90_000);
   requireCheck('viewer 权限生效后编辑页面写入按钮禁用', true);
   await editorPage.evaluate('document.getElementById("tank").focus()');
