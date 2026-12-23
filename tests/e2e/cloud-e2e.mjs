@@ -520,12 +520,13 @@ async function assertResponsiveMoreMenu(page, width, height) {
 }
 
 // 测量目标元素的最终布局。CPU 忙时，计时器可能先于首个动画帧触发。
-// 等浏览器完成该元素自身的有限动画，取消或停滞仍会让测试失败。
+// 转屏或 display:none 会取消旧的 transform。逐帧检查当前动画，停滞仍由原有超时拦下。
 async function finishLayoutMotion(page, selector) {
   await page.evaluate(`(async () => {
     const target = document.querySelector(${JSON.stringify(selector)});
-    const animations = target.getAnimations().filter(a => Number.isFinite(a.effect.getComputedTiming().endTime));
-    await Promise.all(animations.map(a => a.finished));
+    const moving = () => target.getAnimations().some(a =>
+      Number.isFinite(a.effect.getComputedTiming().endTime) && !['finished', 'idle'].includes(a.playState));
+    while (moving()) await new Promise(requestAnimationFrame);
   })()`);
 }
 
@@ -1027,6 +1028,15 @@ async function main() {
       await assertResponsiveLayout(layoutPage, scenario.name, scenario.width, scenario.height,
         scenario.mobile, scenario.renderer, scenario.night, captureShot);
     }
+    await layoutPage.setViewport(320, 568, true);
+    await openList(layoutPage);
+    await layoutPage.click('.fish-card');
+    await finishLayoutMotion(layoutPage, '#panel');
+    // 不走 click() 自带的停顿，在抽屉滑出的途中就转为横屏。
+    await layoutPage.evaluate("document.getElementById('inspector-close').click()");
+    await Promise.all([finishLayoutMotion(layoutPage, '#panel'), layoutPage.setViewport(844, 390, true)]);
+    check('关闭资料途中转横屏，抽屉和侧栏都彻底收起', await layoutPage.evaluate(
+      "innerWidth === 844 && window.__mofish.panel === null && document.getElementById('panel').getClientRects().length === 0"));
     const failed = results.filter(r => !r.ok);
     console.log(`\n=== V0.3 布局专项结果：${results.length - failed.length}/${results.length} 通过，覆盖 ${scenarios.length} 种视口/主题/渲染组合 ===`);
     if (failed.length) for (const f of failed) console.log(` - ${f.name}${f.detail ? ` (${f.detail})` : ''}`);
