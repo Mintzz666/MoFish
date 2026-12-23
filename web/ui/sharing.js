@@ -416,7 +416,7 @@ export function createSharingUI({ doc = globalThis.document, host = doc?.body, b
   }
 
   function renderMembers(ctx) {
-    const box = section('鱼缸成员', '主人可以调整协作者权限，或移除非主人的成员。', 'sharing-members-section');
+    const box = section('鱼缸成员', ctx.role === 'owner' ? '你可以调整伙伴的权限，或请对方离开。' : '一起照看这方鱼缸的人。', 'sharing-members-section');
     if (members === null) {
       box.append(node('p', busy ? '正在读取成员…' : '成员列表暂不可用。', 'sharing-empty'));
       return box;
