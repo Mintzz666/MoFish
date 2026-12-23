@@ -7,21 +7,24 @@
 // 用法：
 //   node scripts/serve.mjs                        # 服务 dist/，端口 5173
 //   node scripts/serve.mjs --dir web --port 5174  # 服务源码目录（开发用，无 CSP 影响）
+//   node scripts/serve.mjs --host 0.0.0.0         # 同一个 Wi-Fi 里的手机也能打开，看完就停掉；默认只有本机能打开
 //   node scripts/serve.mjs --allow-connect http://127.0.0.1:54321
 //     —— 仅本地测试用：把额外来源追加到 connect-src，便于指向本地假 Supabase。
 //        生产环境的 _headers 不含这些来源。
 
 import http from 'node:http';
+import os from 'node:os';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 function parseArgs(argv) {
-  const args = { dir: 'dist', port: 5173, allowConnect: [], headers: true };
+  const args = { dir: 'dist', port: 5173, host: '127.0.0.1', allowConnect: [], headers: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dir') args.dir = argv[++i];
     else if (a === '--port') args.port = Number(argv[++i]);
+    else if (a === '--host') args.host = argv[++i];
     else if (a === '--allow-connect') args.allowConnect.push(argv[++i]);
     else if (a === '--no-headers') args.headers = false;
   }
@@ -84,7 +87,7 @@ export async function startPreviewServer({ dir = 'dist', port = 5173, allowConne
       if (pathname.endsWith('/')) pathname += 'index.html';
 
       const target = path.resolve(root, '.' + pathname);
-      if (!target.startsWith(root)) { res.writeHead(403).end('forbidden'); return; }
+      if (!target.startsWith(root + path.sep)) { res.writeHead(403).end('forbidden'); return; } // 名字相近的旁边目录也不行
 
       let body;
       try {
@@ -121,5 +124,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = await startPreviewServer(args);
   const ruleInfo = server.rules.length ? `已应用 ${server.rules.length} 条 _headers 规则` : '无 _headers';
   console.log(`MoFish 预览: ${server.url} （目录 ${path.resolve(args.dir)}，${ruleInfo}）`);
+  if (args.host === '0.0.0.0') for (const { address, family, internal } of Object.values(os.networkInterfaces()).flat()) if (family === 'IPv4' && !internal) console.log(`手机上打开: http://${address}:${server.port}`);
   if (args.allowConnect.length) console.log(`本地 connect-src 追加: ${args.allowConnect.join(' ')}（仅测试用）`);
 }
