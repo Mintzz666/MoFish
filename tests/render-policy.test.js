@@ -59,8 +59,8 @@ test('a slow first presentation cannot leave a recovered aquarium almost frozen'
       frames.push(t);
       policy.recordWork(2, t);
     }
-    assert.ok(frames.length >= 10, quality + ' should resume swimming without a tap');
-    assert.ok(frames.length <= 60, 'idle pacing still applies');
+    assert.ok(frames.length >= 55, quality + ' resumes normal idle pacing at once, not after seconds of slideshow');
+    assert.ok(frames.length <= 61, 'idle pacing still applies');
     policy.setActivity({ visible: false });
     assert.equal(policy.shouldRender(7000), false);
   }
@@ -133,4 +133,47 @@ test('low effects leave room for a slow display while taps and recovery restore 
     if (policy.shouldRender(now)) { recovered++; policy.recordWork(1, now); }
   }
   assert.ok(recovered >= 24 && recovered <= 26, 'normal idle pacing on 50 Hz callbacks');
+});
+
+test('one isolated stall in the middle of watching never throttles the following second', () => {
+  const policy = createRenderPolicy({ now: () => 0 });
+  let t = 0;
+  for (; t < 4000; t += 1000 / 60) if (policy.shouldRender(t)) policy.recordWork(2, t);
+  t += 900; // garbage collection, a new shader, another app grabbing the GPU
+  let frames = 0;
+  for (const end = t + 1000; t < end; t += 1000 / 60) if (policy.shouldRender(t)) { frames += 1; policy.recordWork(2, t); }
+  assert.ok(frames >= 27, `expected about 30 frames in the second after a stall, got ${frames}`);
+  assert.equal(policy.effectsLevel, 1);
+});
+
+test('shader compilation while opening the tank is not mistaken for a slow device', () => {
+  const policy = createRenderPolicy({ now: () => 0 });
+  assert.equal(policy.shouldRender(0), true);
+  policy.recordWork(700, 0);
+  for (let t = 650; t < 13000; t += 1000 / 60) if (policy.shouldRender(t)) policy.recordWork(1, t);
+  assert.equal(policy.effectsLevel, 1, 'no quality drop, hence no second round of shader compilation');
+});
+
+test('a genuinely slow device is still paced down and loses one effect tier', () => {
+  const policy = createRenderPolicy({ now: () => 0 });
+  let frames = 0, last = 0;
+  for (let t = 0; t < 14000; t += 90) if (policy.shouldRender(t)) { frames += 1; last = t; policy.recordWork(60, t); }
+  assert.equal(policy.effectsLevel, 0);
+  assert.ok(last > 13000 && frames < 14000 / 95, 'idle rendering leaves the rasterizer room to breathe');
+});
+
+test('quiet watching earns 60 fps only on hardware that has proved it is fast', () => {
+  const run = (work, quality = 'auto') => {
+    const policy = createRenderPolicy({ now: () => 1e6 });
+    policy.setQualityPolicy(quality);
+    policy.setActivity({ watching: true });
+    for (let t = 0; t < 3000; t += 1000 / 60) if (policy.shouldRender(t)) policy.recordWork(work, t);
+    return policy;
+  };
+  assert.equal(run(1.5).performanceInfo.targetFps, 60);
+  assert.equal(run(15).performanceInfo.targetFps, 30);
+  assert.equal(run(1.5, 'low').performanceInfo.targetFps, 30, 'power saving always wins');
+  const policy = run(1.5);
+  policy.setActivity({ watching: false });
+  assert.equal(policy.performanceInfo.targetFps, 30);
 });

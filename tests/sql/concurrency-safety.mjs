@@ -153,6 +153,9 @@ export async function startOwnedEmbeddedPostgres({
       // The helper owns deletion. This prevents the package from removing the
       // directory itself before we know that its server process has stopped.
       persistent: true,
+      // The migrations contain Chinese comments. initdb otherwise inherits the
+      // host locale (WIN1252 on an English Windows) and rejects those bytes.
+      initdbFlags: ['--encoding=UTF8', '--locale=C'],
     });
     await instance.initialise();
     startAttempted = true;
