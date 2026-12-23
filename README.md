@@ -12,11 +12,11 @@
 
 ## 轻松玩一会儿
 
-当前本地开发版（尚未发布）的日常操作：
+[v0.3.1](https://github.com/Mintzz666/MoFish/tree/v0.3.1) 把鱼缸铺满了窗口。存档沿用 v2，旧鱼的花纹、成长和造景位置都保留。换浏览器、换离线文件或安装独立应用前，请先导出旧存档，再到新入口导入。两个入口不一定共用本机数据。
 
 - 打开就是一整窗水。点「喂食」或「逗鱼」和它们互动；点一条小鱼，看它的近况，名字点一下就能改。
 - 想换个布置时点「布景」，从素材里挑一件放进水里，拖动换位置。
-- 点「静静看」只留下水和鱼；动一动鼠标或按 Esc 回来。
+- 点「静静看」收起界面。动一下鼠标会唤出右上角的按钮，按 H 或 Esc 回来。直接点鱼可以换一条跟随，右键选「看看…」能回到它的近况。
 - 喜欢这一刻，就点「拍照」看看预览，再保存图片或重拍。图片在本机生成，不由 MoFish 上传。
 - 工具栏里会说此刻发生了什么。想让灯随时间亮起和暗下，在「更多」里打开「灯光跟随时间」。
 - 滚轮或双指捏合拉近拉远，拖动左右看。右键（手机长按）有快捷菜单。
@@ -26,7 +26,7 @@
 ## 文档
 
 - [成长规则](docs/GROWTH-RULES.md)
-- [视觉与交互设计](docs/VISUAL-DESIGN.md)、[原生感重做记录](docs/NATIVE-REDESIGN.md)
+- [当前状态](docs/STATE.md)、[视觉与交互设计](docs/VISUAL-DESIGN.md)、[原生感重做与 Mac 验收](docs/NATIVE-REDESIGN.md#10-mac-验收)
 - [V0.3 复查与优化记录](docs/V0.3-LIVING-AQUARIUM-REVIEW.md)
 - [阶段 B 实施记录](docs/POST-A-PROGRESS.md)
 - [阶段 B 验收记录](docs/POST-A-ACCEPTANCE.md)
@@ -95,7 +95,7 @@ ChatGPT 登录）+ Supabase Auth + Supabase Postgres（RLS + revision 条件更�
 3. **阶段 B**：体素3D鱼缸、四阶段成长、持久造景及2D降级，已独立部署，待用户真机接受。
 4. **阶段 C**：定向邀请、主人/编辑/观看权限、操作合并/冲突备份和实时版本通知，已实施并通过真实QA检查、独立部署，待用户验收。
 
-最新入口：[MoFish C](https://mofish-phase-c.tibo-reset-notifier.workers.dev/)。完整证据见 [C验收记录](docs/PHASE-C-ACCEPTANCE.md)，人工检查见 [集中清单](docs/PHASE-C-DEVICE-ACCEPTANCE.md)。开发部署不代表正式release。
+[MoFish C](https://mofish-phase-c.tibo-reset-notifier.workers.dev/) 是阶段 C 的历史测试入口。记录见 [C 验收记录](docs/PHASE-C-ACCEPTANCE.md) 和 [集中清单](docs/PHASE-C-DEVICE-ACCEPTANCE.md)。GitHub 发版与站点部署分开执行，本轮没有更新线上站点。
 
 阶段划分与验收标准以 [`docs/ROADMAP.md`](docs/ROADMAP.md) 为准。
 
@@ -126,6 +126,6 @@ npm run release -- --message "当前版本的简短说明"
 npm run release -- --version 0.2.0 --message "新增功能说明"
 ```
 
-首次使用 package.json 中的版本（当前为 0.2.0），后续默认递增 patch。Hook 要求工作区干净、测试和构建通过、远端 main 没有未整合变更；然后原子推送 main 与带说明的版本标签。失败时保留本地提交及标签供重试，不强制推送。不创建 GitHub Release 页面；版本入口是 GitHub Tags。Sites 上线需单独执行。
+默认从 package.json 的版本开始，已有同名远端标签时按补丁号递增。Hook 要求工作区干净、测试和构建通过、远端 main 没有未整合变更。它会原子推送 main 与带说明的版本标签。失败时保留本地提交及标签供重试，不强制推送。版本入口是 GitHub Tags，此流程不创建 GitHub Release 页面。站点上线需单独授权。
 
 运行要求：已安装 Git/Node/Python（预览用），配置 origin 及有效的 GitHub 写入凭据；正式发布需要 Git 提交身份。脚本不保存任何凭据。

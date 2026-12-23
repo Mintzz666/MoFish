@@ -1,10 +1,15 @@
 # MoFish 当前状态
 
-2026-12-23（UTC） · [协作与发版规则](../AGENTS.md) · [本机验收记录](V0.3-ACCEPTANCE.md)
+2026-12-23（UTC） · [协作与发版规则](../AGENTS.md) · [本轮交接与复跑结果](https://github.com/Mintzz666/MoFish/pull/2)
 
-- **主干与版本**　默认分支为 `main`。GitHub 最新正式标签 [v0.3.0](https://github.com/Mintzz666/MoFish/tree/v0.3.0) 对应 `7949baa`。12 月 12 日验收记录中的“未发布”描述当时的测试构建。线上站点版本须独立核实。
-- **活跃分支**　Windows 的 [t3/feat/native-redesign](https://github.com/Mintzz666/MoFish/tree/t3/feat/native-redesign)，等待 Mac 复核，尚未合入主干。它从 [t3/feat/v0.3-living-aquarium](https://github.com/Mintzz666/MoFish/tree/t3/feat/v0.3-living-aquarium) 的 `8f540ae` 切出，包含那个分支的全部内容，两轮只需复核这一个。设计见 [视觉与交互设计](VISUAL-DESIGN.md)，过程、数据、未测项目和复测清单见 [原生感重做记录](NATIVE-REDESIGN.md)。Mac 接收交付时先核对最新提交和七项交接单，再复测存档兼容、交互和显示。
-- **验收范围**　0.3 本机验收覆盖离线恢复、浏览器操作和模拟共养。真实云端双账号、邮件，以及实体设备的功耗与声音体验仍需另验。
+## v0.3.1 · 窗口就是鱼缸
+
+- **版本**　主干为 `main`，本轮对应 [v0.3.1](https://github.com/Mintzz666/MoFish/tree/v0.3.1)。对照版本为 [v0.3.0](https://github.com/Mintzz666/MoFish/tree/v0.3.0)（`7949baa`）。GitHub 发版和站点部署分开，本轮没有更新线上站点，也未启用正式云服务做测试。
+- **交付**　Mac 从 Windows 的 `t3/feat/native-redesign`（`a4d94dd`）切出 `codex/native-redesign-final`。已包含 `t3/feat/v0.3-living-aquarium`（`8f540ae`）和主干的 `dfac523`。两条 Windows 分支保留原状。画面、交互和兼容性取舍见 [设计说明](VISUAL-DESIGN.md) 与 [版本记录](../CHANGELOG.md)。
+- **体验**　小像素鱼游在整扇窗口里，水深随窗口变化。滚轮直接拉近拉远，横向滚动平移。日夜灯光带动界面明暗。Mac 端修正了水面错位、手机抽屉转屏、全屏右键菜单、静静看中的详情与改名、快捷键和布景选择等问题。
+- **存档**　保留 v2、鱼的种子、成长规则和造景位置。用 v0.3.0 新建的测试缸验证过隔离导入和重新打开。修正了断网重开时离线就绪判断延迟和立体画面提示被盖掉的问题。导入后能立即导出被替换的本机原件。切换浏览器、独立应用或离线文件前要先导出备份。没有接触在用存档。
+- **已验证**　[Mac 验收](NATIVE-REDESIGN.md#10-mac-验收) 列出真实 PostgreSQL、CPU 浏览器完整流程和 12 个专项、升级、断网重试与 15 分钟长测的结果。另测了 Mac Safari、水声、添加到程序坞、同缸性能对比、iPhone 竖屏与本机模拟双账号共养。定版提交与 Linux 自动检查以 [PR #2](https://github.com/Mintzz666/MoFish/pull/2) 为准。
+- **尚未验证**　实体触控板和持续手拖窗框、iPhone 真横屏与发热续航、iPad 真机、真实云端双账号、邮件和实时推送。Safari 自身的地址栏在本机保持浅色，添加到程序坞后的独立窗口标题栏可随灯光切换。后续复测按[第 7 节](NATIVE-REDESIGN.md#7-请在-mac-端复测)执行。
 
 ## 历史阶段与环境定位
 
