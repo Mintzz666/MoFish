@@ -212,6 +212,19 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
     await useRenderer(mode);await closeMenu();
     await page.setViewport(390,844,true);
     const phoneBox=await page.box('#tank');
+    await openList(page);await settle(page);
+    const lifted = "document.getElementById('toolbar').classList.contains('is-floating')";
+    check(mode+' 竖屏抽屉展开时托起水景',await waitFor(page,lifted));
+    await page.click('#focus-view');
+    check(mode+' 抽屉隐藏后静静看恢复整缸',await waitFor(page,"window.__mofish.observing && !"+lifted));
+    await page.click('#focus-view');await settle(page);
+    check(mode+' 退出静静看时抽屉重新让出水景',await waitFor(page,"window.__mofish.panel==='list' && "+lifted));
+    await page.setViewport(844,390,true);await settle(page);
+    check(mode+' 带抽屉转横屏，侧栏保留而水面回到工具栏下',await waitFor(page,"window.__mofish.panel==='list' && !"+lifted));
+    await page.setViewport(390,844,true);await settle(page);
+    check(mode+' 再转竖屏，抽屉重新托起水景',await waitFor(page,lifted));
+    await page.click('#list-panel [data-panel-close]');await settle(page);
+    await waitFor(page,'!'+lifted);
     // 手机上长按等于右键：真的发触摸，等菜单弹出来
     await page.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:phoneBox.x+60,y:phoneBox.y-120}]});
     const held=await waitFor(page,`(()=>{const m=document.getElementById('context-menu');return !m.hidden&&[...m.querySelectorAll('button')].some(b=>b.textContent.includes('在这里喂食'))&&[...m.querySelectorAll('button')].every(b=>b.getBoundingClientRect().height>=43.5);})()`,{timeoutMs:4000,intervalMs:60});

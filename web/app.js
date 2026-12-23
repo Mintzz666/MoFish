@@ -212,6 +212,7 @@ function replaceCanvas() {
   resizeObserver?.disconnect();
   resizeObserver?.observe(canvas);
   resizeObserver?.observe($('toolbar'));
+  resizeObserver?.observe($('panel'));
   visibilityObserver?.disconnect();
   visibilityObserver?.observe(canvas);
   return next;
@@ -457,7 +458,8 @@ const panel = createPanel({
 });
 /** 手机上抽屉升起来，镜头就往上让一让，正在看的那条鱼留在露出来的水里。 */
 function makeRoom() {
-  const covered = panel?.open && panel.isPhone ? $('panel').offsetHeight / innerHeight : 0;
+  const drawer = panel?.open && panel.isPhone && !observationUI?.active;
+  const covered = drawer ? $('panel').offsetHeight / Math.max(1, innerHeight) : 0;
   view?.makeRoom?.(covered, panel?.page === 'fish' ? activeFishId : null);
 }
 function togglePanel() {
@@ -1155,6 +1157,7 @@ observationUI = createObservationUI({
     if(active)setPlay(false);
     contextMenu.close();
     setLens('tank'); // 画面不跳：收起的只是界面，想近一点再点「近一点」
+    makeRoom();
     wakeControls();
     markInteraction();refreshPanels();applyRuntimeActivity();
   }
@@ -1792,7 +1795,12 @@ window.addEventListener('online', () => { requestForegroundSync('online'); refre
 window.addEventListener('offline', () => { engine.handleOffline(); refreshAll(); });
 
 if ('ResizeObserver' in window) {
-  resizeObserver = new ResizeObserver(() => view?.resize?.());
+  resizeObserver = new ResizeObserver(entries => {
+    if (entries.some(entry => entry.target !== $('panel'))) view?.resize?.();
+    // 横竖屏切换、抽屉高度变化和静静看隐藏侧栏都会改变实际遮挡。
+    makeRoom();
+  });
+  resizeObserver.observe($('panel'));
   resizeObserver.observe(canvas);
   resizeObserver.observe($('toolbar')); // 工具栏变高变矮，水面跟着走
 }
