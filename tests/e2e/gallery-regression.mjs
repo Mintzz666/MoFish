@@ -142,6 +142,24 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   await page.click('#more-button');await page.click('#fullscreen-menu');
   const fullscreen=await waitFor(page,`Boolean(document.fullscreenElement)`,{timeoutMs:5000});
   check('原生全屏入口仍能进入鱼缸',Boolean(fullscreen));
+  if (fullscreen) {
+    const full = await page.box('#tank');
+    for (const type of ['mousePressed','mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', {type, x:full.x, y:full.y, button:'right', clickCount:1});
+    }
+    await settle(page);
+    check('全屏右键菜单在最上层，按钮能被点到', await page.evaluate(`(()=>{
+      const menu=document.getElementById('context-menu');
+      const button=menu.querySelector('button:not(:disabled)');
+      if (menu.hidden || !button || !menu.contains(document.activeElement)) return false;
+      const r=button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    })()`));
+    const nightBefore=await page.evaluate('window.__mofish.state.night');
+    await page.click('#context-menu button:last-child');
+    check('全屏菜单可以开关灯并收起', await page.evaluate("document.getElementById('context-menu').hidden && !!document.fullscreenElement") && await page.evaluate('window.__mofish.state.night')!==nightBefore);
+    await useNight(nightBefore);
+  }
   if(fullscreen){await photo('全屏后留影');check('全屏留影自动回到可操作预览，不把用户困在顶层',await page.evaluate(`!document.fullscreenElement`));}
   await useNight(true);await closeMenu();await waitFor(page,`Math.abs(window.__mofish.lightingMix-1)<.012`,{timeoutMs:20000});await page.shot('gallery-desktop-night.png');await photo('桌面3D月光');
   const resourcesBefore=await page.evaluate(`window.__mofish.resourceInfo`);

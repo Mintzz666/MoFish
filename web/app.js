@@ -1234,7 +1234,8 @@ $('fullscreen-menu').onclick = () => { closeSettings(); $('fullscreen').click();
 $('fullscreen').onclick = async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if ($('aquarium').requestFullscreen) await $('aquarium').requestFullscreen();
+    // 快捷菜单和鱼缸是同级元素，单独全屏鱼缸会把菜单挡在后面。
+    else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
     else toast('可以将网页添加到主屏幕，获得更沉浸的体验。');
   } catch { toast('此浏览器暂不支持全屏。'); }
 };
