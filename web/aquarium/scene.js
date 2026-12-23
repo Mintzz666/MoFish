@@ -486,7 +486,8 @@ export function createTankScene({ canvas, quality = 'high', initialNight = false
     moteMat.uniforms.uTint.value.copy(DAY.mote).lerp(NIGHT.mote, value);
     moteMat.uniforms.uNight.value = value;
     bubbleMat.uniforms.uTint.value.set('#f4ffff').lerp(NIGHT.mote, value * 0.7);
-    roomNow.copy(shades.roomDay).lerp(shades.roomNight, value);
+    // 水下保留渐变，水面以上是透明工具栏的底色，和文字、窗口标题栏一起切换。
+    roomNow.copy(nightTarget ? shades.roomNight : shades.roomDay);
     scene.background.copy(roomNow);
     pane.setLight({ roomColor: roomNow, glint: scratch.copy(DAY.glint).lerp(NIGHT.glint, value), under: body.uDeep.value, night: value });
   }

@@ -431,6 +431,28 @@ async function setNight(page, night) {
   await waitFor(page, `window.__mofish.state.night === ${JSON.stringify(night)}`);
 }
 
+// 工具栏本身透明。只看 CSS 会漏掉白字仍压在日光画面上的时刻，取中间无字处的真实像素。
+async function checkLampToolbar(page, mode) {
+  const first = await page.evaluate('window.__mofish.performanceInfo.frames');
+  const painted = await waitFor(page, `window.__mofish.performanceInfo.frames >= ${first + 2}`, { timeoutMs: 3000, intervalMs: 20 });
+  const { x, theme, target, renderer } = await page.evaluate(`({
+    x: Math.floor(innerWidth / 2), theme: document.documentElement.dataset.theme,
+    target: document.querySelector('meta[name="theme-color"]').content, renderer: window.__mofish.renderer
+  })`);
+  const { data } = await page.send('Page.captureScreenshot', { format: 'png', clip: { x, y: 20, width: 2, height: 2, scale: 1 } });
+  const pixel = await page.evaluate(`(async () => {
+    const blob = new Blob([Uint8Array.from(atob('${data}'), c => c.charCodeAt(0))], { type: 'image/png' });
+    const image = await createImageBitmap(blob);
+    const ctx = new OffscreenCanvas(2, 2).getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    image.close();
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+  })()`);
+  const expected = target.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+  check(mode + ' 关灯时工具栏底色与标题栏同步', painted && renderer === mode && theme === 'dark'
+    && pixel.every((c, i) => Math.abs(c - expected[i]) <= 4), JSON.stringify({ pixel, target, theme, renderer }));
+}
+
 async function assert2dStageTipLayout(page, name, width, height, mobile) {
   await page.setViewport(width, height, mobile);
   await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
@@ -984,6 +1006,7 @@ async function main() {
     })()`);
     for (const night of [false,true]) {
       await setNight(page,night);
+      if (night) await checkLampToolbar(page, '2d');
       for (const width of [320,390,430,699,700,1023,1100]) {
         await page.setViewport(width,900,width<1100);
         await openList(page);
@@ -1020,6 +1043,7 @@ async function main() {
     for (const night of [false,true]) {
       await setNight(page,night);
       await page.evaluate('document.getElementById("more-settings").open=false;window.scrollTo(0,0)');
+      if (night) await checkLampToolbar(page, '3d');
       const settled=await waitFor(page,`Math.abs(window.__mofish.lightingMix-${night?1:0})<0.012`,{timeoutMs:20000,intervalMs:100});
       check(`默认水草缸${night?'月光':'日光'}落稳且真实3D`,Boolean(settled)&&await page.evaluate(`window.__mofish.renderer==='3d'&&window.__mofish.state.decor.some(d=>d.kind==='plant')`));
       await page.shot(`visual-desktop-${night?'night':'day'}-garden.png`);

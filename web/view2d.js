@@ -385,7 +385,8 @@ export function createView2D({
     if (front < -4) return;
     const line = (path) => { for (let px = 0; px <= W + 12; px += 12) path(px, toY(frame.level + swell(frame.left + px / W * (frame.right - frame.left), t), TANK.front)); };
     const [day, dark] = (WATER_TINTS[presetId] || WATER_TINTS.default).room;
-    ctx.fillStyle = mixHex(day, dark, nightMix);
+    // 水面以上承接工具栏，底色随文字立即切换，水下仍按 nightMix 渐变。
+    ctx.fillStyle = isNight ? dark : day;
     ctx.beginPath();
     ctx.moveTo(0, 0);
     line((x, y) => ctx.lineTo(x, y));
