@@ -43,7 +43,7 @@ export function composePostcard(frame, { doc = document, night = false, fishCoun
   const ctx = card.getContext('2d');
   if (!ctx) throw new Error('此浏览器暂时无法制作图片。');
   if (withCaption) {
-    ctx.fillStyle = night ? '#1b302b' : '#faf8ef';
+    ctx.fillStyle = night ? '#12181c' : '#ffffff';
     ctx.fillRect(0, 0, card.width, card.height);
   }
   if (sx === 0 && sy === 0 && sw === frame.width && sh === frame.height) {
@@ -54,12 +54,12 @@ export function composePostcard(frame, { doc = document, night = false, fishCoun
   if (!withCaption) return card;
   const size = Math.max(14, Math.round(width * 0.018));
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = night ? '#e3eadd' : '#25473c';
+  ctx.fillStyle = night ? '#f2f5f6' : '#1d1d1f';
   ctx.font = `600 ${size}px system-ui, "PingFang SC", sans-serif`;
-  ctx.fillText('MoFish / 一方水景', pad, height + pad + footer * 0.42);
-  ctx.fillStyle = night ? '#b2c7b8' : '#526c60';
+  ctx.fillText('MoFish', pad, height + pad + footer * 0.42);
+  ctx.fillStyle = night ? '#9aa6ac' : '#6e6e73';
   ctx.font = `${Math.max(11, Math.round(size * 0.72))}px system-ui, "PingFang SC", sans-serif`;
-  ctx.fillText(`${count(fishCount, 12)} 位小伙伴 · ${count(decorCount, 24)} 件造景 · ${night ? '月光' : '日光'}`, pad, height + pad + footer * 0.78);
+  ctx.fillText(`${count(fishCount, 12)} 条小鱼 · ${night ? '月光' : '日光'}`, pad, height + pad + footer * 0.78);
   if (when) { // 日后翻到这张照片，还记得是哪一天
     ctx.textAlign = 'right';
     ctx.fillText(when, card.width - pad, height + pad + footer * 0.42);
@@ -173,8 +173,8 @@ export function createPhotoUI({ doc = document, capture, getContext, getScope, b
       const canShare = Boolean(share && buildSharePayload(blob, filename));
       if (share) { share.hidden = !canShare; share.disabled = !canShare; }
       $('photo-status').textContent = canShare
-        ? '图片已在本机生成。可以保存、分享，也可以重拍；不会改动鱼缸。'
-        : '图片已在本机生成。可以下载，也可以重拍；不会改动鱼缸。';
+        ? '图片已在本机生成，可以保存或分享。'
+        : '图片已在本机生成，不会上传。';
     } catch (error) {
       if (ownsScope(capturedScope, request) && request === serial) $('photo-status').textContent = error.message || '暂时无法拍照，请重试。';
     } finally {

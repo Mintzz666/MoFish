@@ -9,7 +9,7 @@ import {
   MAX_FISH, STATE_VERSION, STAGES, GROWTH, DECOR_KINDS, DECOR_MAX, FISH_TYPES,
   initial, makeFish, validate, catchUp, eat, canonicalState, cloneState,
   addDecor, removeDecor, reshuffleDecor, changeDecorType, updateDecor, stageOf, ageDays, growthToNextStage,
-  fishAppearance, decorAppearance, temperament
+  fishAppearance, temperament
 } from './model.js';
 import { DECOR_KINDS as KIND_META } from './catalog.js';
 import { createAmbientAudio } from './audio.js';
@@ -23,11 +23,15 @@ import { renderGrowthJournal } from './ui/growth-journal.js';
 import { createNowLine } from './ui/now-line.js';
 import { createPhotoUI } from './ui/photo.js';
 import { createObservationUI } from './ui/observation.js';
-import { renderFishArtwork, renderSpeciesPreview, renderFieldGuide } from './ui/fish-art.js';
+import { createPanel } from './ui/panel.js';
+import { createContextMenu } from './ui/context-menu.js';
+import { createDecorLibrary } from './ui/decor-library.js';
+import { describeFishType, renderFishArtwork, renderSpeciesPreview } from './ui/fish-art.js';
 import {
   BACKDROP_PRESETS, DEFAULT_BACKDROP, isDefaultBackdrop, normalizeBackdrop,
   paintPresetBackdrop, prepareCustomBackdrop, readBackdropPref, writeBackdropPref
 } from './aquarium/backdrop.js';
+import { roomColor } from './aquarium/scene-palette.js';
 // Three.js is downloaded only when 3D is actually requested.
 let createView3D = null;
 let rendererModulePromise = null;
@@ -71,7 +75,6 @@ function writePrefs(patch) {
 }
 const prefs = readPrefs();
 let backdropPref = readBackdropPref(storage);
-const isPhone = matchMedia('(max-width: 720px)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 let quality = ['auto','low','high'].includes(prefs.quality) ? prefs.quality : 'auto';
 // 「灯光跟随时间」只改变这台设备看到的光，不改动存档里（共养时大家共用）的昼夜。
 let lampAuto = prefs.lampAuto === true;
@@ -123,12 +126,13 @@ let decorPickerSignature = '';
 let activeFishId = null;
 let adoption=null, recentlyAdded=null, undoFishTimer=null;
 let lens='tank', feedPoint=false;
+/** tank：自己拖、自己缩放的整窗；close：静静看时稍近一点；fish：跟着一条鱼。 */
 function setLens(mode) {
-  lens = viewMode==='3d' ? mode : 'tank';
+  lens = mode;
   view?.frameView?.(lens,activeFishId);
-  document.body.dataset.lens=viewMode==='3d' ? lens : '';
-  $('lens').hidden=!observationUI?.active||viewMode!=='3d';
-  $('lens').textContent=lens==='tank'?'水下近景':lens==='fish'?'退出跟随':'看整缸';
+  document.body.dataset.lens=lens;
+  $('lens').hidden=!observationUI?.active;
+  $('lens').textContent=lens==='tank'?'近一点':lens==='fish'?'不跟了':'看整缸';
 }
 function clearNewFish(){
   recentlyAdded=null;
@@ -136,20 +140,27 @@ function clearNewFish(){
   $('undo-fish').hidden=true;
 }
 function targetFood(enabled) {
-  feedPoint=Boolean(enabled&&canEditAquarium()&&editMode==='view'&&!observationUI?.active);
+  const next=Boolean(enabled&&canEditAquarium()&&editMode==='view'&&!observationUI?.active);
+  if(next===feedPoint&&!next)return;
+  feedPoint=next;
   $('aim-feed').setAttribute('aria-pressed',String(feedPoint));
   canvas.classList.toggle('aiming',feedPoint);
   if(feedPoint) {
-    view?.setPlayMode?.(false);
-    $('play-mode').setAttribute('aria-pressed','false');
-    showTip('点一下想撒食的位置，再点「定点」可取消。');
-  } else showTip('轻触水面打个招呼，点小鱼看看。');
+    setPlay(false);
+    showTip('点一下想撒食的地方。');
+  } else hideTip();
 }
 function placeFood(x,y){
   if(!feedPoint)return false;
   targetFood(false);
   if(canEditAquarium())view?.feedAt?.(x,y);
   return true;
+}
+/** 逗鱼：小鱼跟着指针走。再按一次、布景或静静看时结束。 */
+function setPlay(on) {
+  const active=Boolean(view?.setPlayMode?.(on));
+  $('play-mode').setAttribute('aria-pressed',String(active));
+  return active;
 }
 
 let selectedDecorId = null;
@@ -176,7 +187,7 @@ let visibilityObserver = null;
 let switchingRenderer = false;
 let photoUI = null;
 let observationUI = null;
-let inspectorReturnFocus = null;
+let decorLibrary = null;
 
 function toast(text) {
   $('toast').textContent = text;
@@ -194,11 +205,13 @@ function replaceCanvas() {
   const next = document.createElement('canvas');
   next.id = 'tank';
   next.tabIndex = 0;
+  showNameTag(null);
   next.setAttribute('aria-label', canvas.getAttribute('aria-label') || '鱼缸');
   canvas.replaceWith(next);
   canvas = next;
   resizeObserver?.disconnect();
   resizeObserver?.observe(canvas);
+  resizeObserver?.observe($('toolbar'));
   visibilityObserver?.disconnect();
   visibilityObserver?.observe(canvas);
   return next;
@@ -209,14 +222,6 @@ function disposeView() {
     try { view.dispose(); } catch { /* 忽略释放异常，继续切换 */ }
     view = null;
   }
-}
-
-/** 滚轮先让给页面；第一次在鱼缸上滚动时，说一声怎样拉近。 */
-let zoomHinted = false;
-function hintZoom() {
-  if (zoomHinted || feedPoint || editMode !== 'view') return;
-  zoomHinted = true;
-  showTip('按住 ' + (/Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl') + ' 滚动，或双指捏合，可以拉近看。');
 }
 
 function createView(kind) {
@@ -230,7 +235,10 @@ function createView(kind) {
       canFeed: canEditAquarium, placeFood,
       onPickFish: (id) => selectFish(id),
       onEat: (fishId) => handleEat(fishId),
-      onFeed: () => showTip('小鱼正在赶来，今天也有好好吃饭。')
+      air: airHeight,
+      onContext: openContextMenu,
+      onTag: showNameTag, onSurface: floatToolbar,
+      onFeed: afterFeed
     });
   }
   return createView3D({
@@ -240,15 +248,16 @@ function createView(kind) {
     backdrop: backdropPref,
     reduceMotion,
     canFeed: canEditAquarium, placeFood,
-    wheelZooms: () => Boolean(observationUI?.active || document.fullscreenElement) || document.documentElement.scrollHeight <= innerHeight + 2,
-    onWheelPassed: hintZoom,
+    air: airHeight,
+    onContext: openContextMenu,
+    onTag: showNameTag, onSurface: floatToolbar,
     onEat: (fishId) => handleEat(fishId),
     onPickFish: (id) => selectFish(id),
     onPickDecor: (id) => { if (id && editMode==='decor') selectDecor(id); },
     onDecorMove: (id, transform, commit) => moveDecorFromView(id, transform, commit),
     onDecorCancel: cancelDrag,
     onDecorCommit: (id, transform) => moveDecorFromView(id, transform, true),
-    onFeed: () => showTip('小鱼正在赶来，今天也有好好吃饭。'),
+    onFeed: afterFeed,
     onError: (code) => { if (code === 'context-lost' && !switchingRenderer && viewMode === '3d') handleLost3D(); }
   });
 }
@@ -338,6 +347,8 @@ async function setRenderer(kind, { silent = false, remember = false } = {}) {
   $('toggle-2d').disabled = false;
   $('retry-3d').disabled = false;
   view?.setQualityPolicy?.(quality);
+  setLens(lens === 'fish' ? 'tank' : lens);
+  makeRoom();
   nowLine.tick();
   if (!welcomed) { welcomed = true; setTimeout(() => view?.welcome?.(), 1400); }
   applyRuntimeActivity();
@@ -358,30 +369,29 @@ function cacheUsedRenderer() {
 }
 function markInteraction() { view?.notifyInteraction?.(); }
 
-/** 换一块新 canvas 重建 3D 视图：同一个 canvas 无法同时/重复申请 WebGL 上下文。 */
-function recreate3D() {
-  if (viewMode !== '3d') return;
-  // Reuse the guarded initialization/fallback path, with a fresh canvas.
-  viewMode = null;
-  setRenderer('3d');
-}
-
 function updateRendererChrome() {
   const is2d = viewMode === '2d';
   $('toggle-2d').setAttribute('aria-pressed', String(is2d));
   $('toggle-2d').textContent = is2d ? '换回立体画面' : '换成平面画面';
   $('toggle-2d').setAttribute('title', is2d ? '立体画面可以布景、转动视角' : '平面画面更省电；布景需要立体画面');
   $('renderer-note').hidden = !is2d;
-  $('renderer-note').textContent = is2d ? '2D 模式 · 更多互动请切回 3D' : '';
+  $('renderer-note').textContent = is2d ? '正在使用平面画面' : '';
   $('retry-3d').hidden = !is2d;
-  $('mode-decor').disabled = is2d;
-  $('camera-reset').disabled = is2d;
   $('quality').disabled = false; // Frame pacing and resolution apply to 2D too.
-  $('play-mode').disabled = is2d;
-  $('play-mode').title = is2d ? '逗鱼需要 3D 模式' : '让小鱼跟随手指或鼠标';
   $('play-mode').setAttribute('aria-pressed', String(Boolean(view?.playMode)));
-  canvas.setAttribute('aria-label', is2d ? '鱼缸：轻触水面看涟漪，点鱼查看成长；喂一点按钮或空格投食，布景请切回3D' : '鱼缸：轻触水面打招呼，喂一点按钮或空格投食；布景时可拖动造景');
+  refreshDecorAccess();
+  canvas.setAttribute('aria-label', is2d ? '鱼缸：点水面看涟漪，点鱼查看成长；喂食按钮或空格投食，布景请换回立体画面' : '鱼缸：点水面打招呼，喂食按钮或空格投食；布景时可拖动造景');
 }
+function refreshDecorAccess() {
+  const blocked = !canEditAquarium() || viewMode === '2d';
+  for (const id of ['mode-decor', 'mode-decor-phone']) {
+    $(id).disabled = blocked;
+    $(id).title = viewMode === '2d' ? '布景需要立体画面' : '布景（B）';
+  }
+}
+
+/** 工具栏有多高，水面就画在它下面多低。 */
+function airHeight() { return $('toolbar').offsetHeight || 52; }
 
 function applyEditMode(next) {
   // 新造景仅在点「放在这里」时提交。
@@ -391,34 +401,111 @@ function applyEditMode(next) {
   }
   if(feedPoint)targetFood(false);
   const wasDecor = editMode === 'decor';
-  if (next === 'decor') { observationUI?.setActive(false); openInspector(); }
-  else if (wasDecor) $('inspector').open = false;
   editMode = next;
   $('aquarium').dataset.mode = next;
-  $('mode-view').setAttribute('aria-pressed', String(next === 'view'));
-  $('mode-decor').setAttribute('aria-pressed', String(next === 'decor'));
+  for (const id of ['mode-decor', 'mode-decor-phone']) $(id).setAttribute('aria-pressed', String(next === 'decor'));
   view?.setMode?.(next);
-  $('play-mode').setAttribute('aria-pressed', String(Boolean(view?.playMode)));
+  setPlay(false);
   if (next === 'view') {
     selectedDecorId = null;
     pendingDecorId = null;
     view?.selectDecor?.(null);
   }
-  $('decor-panel').classList.toggle('editing', next === 'decor');
-  showTip(next === 'decor'
-    ? '点选水草、石头或沉木；拖动换位置，松手即保存。'
-    : viewMode === '2d' ? '轻触水面看涟漪，点小鱼看成长。' : '轻触水面打个招呼，点小鱼看看。');
+  if (next === 'decor' && !wasDecor) {
+    observationUI?.setActive(false);
+    hideTip();
+    // 电脑上素材就放在旁边；手机上先让出画面，需要时再从底部拉起来
+    if (panel.isPhone) panel.close({ restore: false }); else panel.show('decor');
+    prepareThumbnails();
+    if (!panel.isPhone || state.decor.length) showTip(panel.isPhone ? '拖动水草和石头换位置，点「素材」添新的。' : '点左边的素材放进水里，或者直接拖动水里的造景。');
+  } else if (wasDecor && next === 'view') {
+    if (!panel.isPhone && panelWanted) panel.show('list'); else panel.close();
+    hideTip();
+  }
   refreshPanels();
 }
 
 let tipTimer;
-/** 提示只停留几秒，不长期盖在水景上；定点投喂与布景这类「正在进行」的提示会一直留着。 */
+/** 提示只停留几秒，不长期盖在水景上；定点投喂这种「正在进行」的提示会一直留着。 */
 function showTip(text) {
   const tip = $('tank-tip');
   tip.textContent = text;
   tip.classList.remove('is-quiet');
   clearTimeout(tipTimer);
-  tipTimer = setTimeout(() => { if (!feedPoint && editMode === 'view') tip.classList.add('is-quiet'); }, 6500);
+  tipTimer = setTimeout(() => { if (!feedPoint) hideTip(); }, 5200);
+}
+function hideTip() { clearTimeout(tipTimer); $('tank-tip').classList.add('is-quiet'); }
+
+/** 撒完食：先让人看鱼。前几次顺带告诉一声，可以自己挑地方。 */
+function afterFeed({ source } = {}) {
+  const told = readPrefs().feedHint || 0;
+  if (source === 'point' || told >= 2) { hideTip(); return; }
+  writePrefs({ feedHint: told + 1 });
+  showTip(matchMedia('(pointer: coarse)').matches ? '想喂在别处，长按那里就行。' : '想喂在别处，在那里点右键就行。');
+}
+
+// ------------------------------------------------------------------ 侧栏、名牌与右键菜单
+// 宽屏上小鱼列表默认就在旁边；收起过一次就记住。
+let panelWanted = innerWidth >= 1100 && readPrefs().panel !== false;
+const panel = createPanel({
+  onChange: ({ open, page }) => {
+    $('panel-button').setAttribute('aria-label', open ? '收起小鱼列表' : '显示小鱼列表');
+    if (!open || page !== 'fish') { if (activeFishId && editMode === 'view') { activeFishId = null; refreshFishList(); } }
+    if (!open && editMode === 'view') view?.spotlight?.(null);
+    makeRoom();
+  }
+});
+/** 手机上抽屉升起来，镜头就往上让一让，正在看的那条鱼留在露出来的水里。 */
+function makeRoom() {
+  const covered = panel?.open && panel.isPhone ? $('panel').offsetHeight / innerHeight : 0;
+  view?.makeRoom?.(covered, panel?.page === 'fish' ? activeFishId : null);
+}
+function togglePanel() {
+  if (editMode === 'decor') { panel.toggle('decor'); return; }
+  panel.toggle('list');
+  if (!panel.isPhone) { panelWanted = panel.open; writePrefs({ panel: panelWanted }); }
+}
+
+/** 指针停在鱼上，或刚从列表里点到它时，名字浮在它头顶。 */
+let taggedFish = null;
+/** 画面拉近或托起、水面移出窗口时，工具栏浮在水上：垫一层薄薄的空气色，字才看得清。 */
+function floatToolbar(floating) { $('toolbar').classList.toggle('is-floating', floating); }
+function showNameTag(id, x = 0, y = 0) {
+  const tag = $('name-tag');
+  if (id !== taggedFish) {
+    taggedFish = id;
+    const fish = id && state.fish.find((f) => f.id === id);
+    tag.hidden = !fish;
+    if (fish) tag.textContent = fish.name;
+    canvas.classList.toggle('over-fish', Boolean(fish) && editMode === 'view' && !feedPoint);
+  }
+  if (id) tag.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -100%)`;
+}
+
+const contextMenu = createContextMenu();
+/** 点在哪里，菜单里就是对那里能做的事。每一项都能在别处找到，这里只是近路。 */
+function openContextMenu({ kind, id, u, v, x, y }) {
+  if (switchingRenderer || document.querySelector('dialog[open]')) return;
+  closeSettings({ focus: false });
+  const editable = canEditAquarium(), items = [];
+  const fish = kind === 'fish' && state.fish.find((f) => f.id === id);
+  const decor = kind === 'decor' && state.decor.find((d) => d.id === id);
+  if (editMode === 'decor') {
+    if (!decor) return;
+    selectDecor(id);
+    items.push({ label: '换个造型', run: reshuffleSelectedDecor }, { label: '转个方向', run: rotateDecor }, '-', { label: '移走', danger: true, disabled: id === pendingDecorId, run: deleteSelectedDecor });
+    contextMenu.open(x, y, items);
+    return;
+  }
+  if (fish) items.push({ label: `看看${fish.name}`, run: () => selectFish(id) }, { label: '跟着它', run: () => followFish(id) }, { label: '改名', disabled: !editable, run: () => { selectFish(id); openFishDialog(id); } }, '-');
+  if (decor) items.push({ label: '调整它', disabled: !editable || viewMode === '2d', run: () => selectDecor(id) }, '-');
+  items.push(
+    { label: '在这里喂食', disabled: !editable, run: () => view?.feedAt?.(u, v) },
+    { label: '拍照', hint: 'P', run: () => photoUI.open() },
+    { label: observationUI?.active ? '退出静静看' : '静静看', hint: 'H', run: () => observationUI.setActive(!observationUI.active) },
+    { label: lampOff() ? '开灯' : '关灯', hint: 'L', disabled: !editable, run: () => $('night').click() }
+  );
+  contextMenu.open(x, y, items);
 }
 
 // ------------------------------------------------------------------ 同步引擎
@@ -483,6 +570,7 @@ collaboration = createCollaborationRouter({legacy:legacyEngine, shared:sharedEng
   photoUI?.clear(); observationUI?.setActive(false);
   clearNewFish();
   if($('storage-dialog').open)$('storage-dialog').close();
+  contextMenu.close();
   $('guest-copies').replaceChildren();
   adoption=null;
   if($('species-dialog').open)$('species-dialog').close();
@@ -501,7 +589,7 @@ function refreshSharedAccess() {
   $('sharing-button').hidden = !collaborationEnabled;
   const ctx = collaboration?.context();
   const names = {owner:'主人',editor:'一起照看',viewer:'仅观看'};
-  $('room-label').textContent = ctx?.isShared && ctx.role !== 'owner' ? `${names[ctx.role] || '正在连接'} · 朋友的水下花园` : '我的水下花园';
+  $('room-label').textContent = ctx?.isShared && ctx.role !== 'owner' ? `朋友的水下花园 · ${names[ctx.role] || '正在连接'}` : '我的水下花园';
   $('collaboration-banner').hidden = !ctx?.isShared || ctx.role === 'owner';
   $('collaboration-copy').textContent = ctx?.role === 'viewer' ? '你正在安静观赏朋友的鱼缸，鱼儿和造景会随伙伴的更新而变化。' : '和伙伴一起照看。不同物件的改动会合并，同一物件有分歧时保留两份。';
   const signature = JSON.stringify([ctx?.user?.id,ctx?.aquariumId,ctx?.role,ctx?.isShared]);
@@ -510,13 +598,13 @@ function refreshSharedAccess() {
   $('aim-feed').disabled=readonly;
   if(readonly&&feedPoint)targetFood(false);
   $('aquarium').dataset.readonly = String(Boolean(readonly));
-  for (const id of ['feed','night','detail-rename','rename']) $(id).disabled = readonly;
+  for (const id of ['feed','night','detail-rename','fish-name']) $(id).disabled = readonly;
   $('import').disabled = Boolean(ctx?.isShared || engine.openingPersonal || (engine.session && !engine.canEdit));
   $('import').title = ctx?.isShared ? '协作存档不能整缸覆盖；可先导出备份，退出账号后在游客模式导入。' : '';
   const importNote=$('import-note');
   if(importNote)importNote.textContent=ctx?.isShared ? '为保护伙伴的改动，云端协作存档不接受整缸导入。请先导出备份；需要查看旧存档时，退出账号后在游客模式导入。' : '导入会替换当前鱼缸，请先导出备份。旧版存档会自动升级，鱼的名字、成长和喂食记录都会保留。';
   if (readonly && editMode !== 'view') applyEditMode('view');
-  $('mode-decor').disabled = readonly || viewMode === '2d';
+  refreshDecorAccess();
 }
 
 // 未登录（游客）时保留本机离线成长；已登录时成长由服务端按时间结算。
@@ -635,6 +723,7 @@ function save({ silent = false } = {}) {
 
 // ------------------------------------------------------------------ 喂食与进食
 let pendingBiteHint = 0;
+const fedUpHint = new Set(); // 吃饱了每条鱼只提一次，不每一口都弹字
 function handleEat(fishId) {
   if (!canEditAquarium()) return;
   const fish = state.fish.find((f) => f.id === fishId);
@@ -648,13 +737,12 @@ function handleEat(fishId) {
       return;
     }
     pendingBiteHint += 1;
-    showTip('吃到了，正在记进云端…');
     refreshPanels();
     return;
   }
   const result = eat(fish, Date.now());
   save({ silent: true });
-  showTip(result.credited ? `${fish.name} 吃到了，正在慢慢长大。` : `${fish.name} 已经吃饱了，还是很开心。`);
+  if (!result.credited && !fedUpHint.has(fish.id)) { fedUpHint.add(fish.id); showTip(`${fish.name}今天已经吃饱了，还是很开心。`); }
   refreshAll();
 }
 
@@ -679,14 +767,8 @@ function restoreFromUndo() {
     dragOrigin=null;
     applyState(next);
     save();
-    toast('已撤销上一步布景操作。');
+    toast('已撤销。');
   } catch { refreshDecorPanel();toast('这件造景已变化或没有空位，已保留当前布置。'); }
-}
-
-function openInspector() {
-  const inspector = $('inspector');
-  if (!inspector.contains(document.activeElement)) inspectorReturnFocus = document.activeElement;
-  inspector.open = true;
 }
 
 function selectDecor(id) {
@@ -695,16 +777,28 @@ function selectDecor(id) {
   selectedDecorId = id;
   if (pendingDecorId !== id) pendingDecorId = null;
   applyEditMode('decor');
+  hideTip(); // 已经会选了，提示别再挡着水里的东西
   view?.selectDecor?.(id);
   refreshDecorPanel();
 }
+/** 放开手上选中的这件，回到素材页。还没放下的先取消。 */
+function deselectDecor() {
+  if (pendingDecorId) cancelPendingDecor();
+  selectedDecorId = null;
+  view?.selectDecor?.(null);
+  refreshDecorPanel();
+}
 
-function addDecorObject(kind) {
+function addDecorObject(kind, typeId = null) {
   if (!canEditAquarium()) return;
-  if (viewMode === '2d') { toast('布景编辑需要 3D 模式，请先切回 3D。'); return; }
-  if (pendingDecorId) { toast('请先放下或取消正在预览的造景。'); return; }
+  if (viewMode === '2d') { toast('布景需要立体画面，请先换回立体。'); return; }
+  if (pendingDecorId) { // 还没放下就又挑了一件：同类的直接换成新款式，不同类的先收回手上这件
+    const held = state.decor.find((d) => d.id === pendingDecorId);
+    if (held?.kind === kind && typeId) { changeSelectedDecorType(typeId); return; }
+    cancelPendingDecor();
+  }
   const types = KIND_META[kind].types;
-  const type = types[Math.floor(Math.random() * types.length)];
+  const type = types.find((t) => t.id === typeId) || types[Math.floor(Math.random() * types.length)];
   try {
     const { state: next, object } = addDecor(state, kind, type.id);
     undoStack.record(state,next,object.id);
@@ -718,7 +812,8 @@ function addDecorObject(kind) {
     view?.selectDecor?.(object.id);
     // 3D 视图需要把新对象加进场景（setState 已经做了，这里只同步选中环）。
     refreshDecorPanel();
-    toast(`${object.type && KIND_META[kind].types.find((t) => t.id === object.type)?.name || KIND_META[kind].name}正在预览，点「放在这里」保存。`);
+    if (panel.isPhone) panel.close({ restore: false }); // 手机上素材盖着鱼缸，挑好就让开
+    showTip('拖到喜欢的位置，再点「放在这里」。');
   } catch (err) {
     toast(err.message || '暂时放不下了。');
   }
@@ -762,7 +857,6 @@ function reshuffleSelectedDecor() {
   if (!item) return;
   const { state: next } = reshuffleDecor(state, item.id);
   editDecor(next,item.id);
-  toast('换了个造型；位置和大小保持不变。');
 }
 
 function changeSelectedDecorType(typeId) {
@@ -771,8 +865,6 @@ function changeSelectedDecorType(typeId) {
   if (!item || item.type === typeId) return;
   const { state: next } = changeDecorType(state, item.id, typeId);
   editDecor(next,item.id);
-  const label = KIND_META[item.kind]?.types.find((t) => t.id === typeId)?.name;
-  if (label) toast(`已换为「${label}」，位置和大小保持不变。`);
 }
 
 function deleteSelectedDecor() {
@@ -784,7 +876,7 @@ function deleteSelectedDecor() {
   pendingDecorId = null;
   view?.selectDecor?.(null);
   editDecor(next,item.id);
-  toast('已经移走了。可以用「撤销」找回来。');
+  toast('已经移走了，按撤销可以找回来。');
 }
 
 function confirmPendingDecor() {
@@ -796,7 +888,8 @@ function confirmPendingDecor() {
   pendingDecorId=null;
   const ok=save();
   refreshDecorPanel();
-  toast(ok?'摆好了。':'造景尚未保存，请保留此页并导出。');
+  if(!ok)toast('造景尚未保存，请保留此页并导出。');
+  if(editMode==='decor')deselectDecor(); // 放下就松手，可以接着挑下一件
 }
 
 function cancelPendingDecor() {
@@ -824,21 +917,23 @@ function selectFish(id) {
   if(observationUI?.active){
     activeFishId=id;
     refreshFishList();
-    if(viewMode==='3d')setLens('fish');
+    setLens('fish');
     return;
   }
   if (editMode === 'decor') applyEditMode('view');
   activeFishId = id;
-  openInspector();
+  panel.show('fish');
+  view?.spotlight?.(id); // 让它的名字在水里亮几秒，一眼就找得到是哪一条
   refreshPanels();
   refreshFishList();
-  if (!matchMedia('(max-width: 1023px)').matches) { // 从下方卡片点开时，资料在鱼缸旁边：把它带回视野
-    const stage = $('aquarium');
-    if (stage.getBoundingClientRect().top < 0) stage.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'instant' : 'smooth' });
-  } else requestAnimationFrame(() => {
-    const inspector = $('inspector');
-    if (activeFishId === id && inspector.open) inspector.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-  });
+  makeRoom();
+}
+/** 镜头跟着一条鱼：收起界面，只剩它和水。 */
+function followFish(id = activeFishId) {
+  if (!state.fish.some((f) => f.id === id)) return;
+  if (!observationUI.setActive(true)) return;
+  activeFishId = id;
+  setLens('fish');
 }
 
 function describeStage(growth) {
@@ -851,36 +946,34 @@ function refreshAll() {
   noteGrowth();
   const night = lampOff(), caption = sceneCaption();
   $('aquarium').dataset.night = String(night);
+  document.documentElement.dataset.theme = night ? 'dark' : 'light';
   refreshCounters();
   refreshFishList();
   refreshPanels();
   if ($('scene-label').textContent !== caption.title) $('scene-label').textContent = caption.title;
   if ($('scene-sub').textContent !== caption.line) $('scene-sub').textContent = caption.line;
-  labelToggle('night', night, night ? '开灯，回到日光' : '关灯，换成月光');
-  labelToggle('sound', ambientAudio.isRunning, ambientAudio.isRunning ? '关掉水声' : '打开水声');
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', night ? '#162527' : '#f6f4ed');
+  labelToggle('night', night, night ? '开灯，回到日光' : '关灯，换成月光', 'L');
+  labelToggle('sound', ambientAudio.isRunning, ambientAudio.isRunning ? '关掉水声' : '打开水声', 'M');
+  const room = roomColor(backdropPref.presetId, night ? 1 : 0); // 浏览器标题栏、工具栏和画面里水面以上的那一条是同一个颜色
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', room);
+  document.documentElement.style.setProperty('--room', room);
   refreshSharedAccess();
 }
 
-function labelToggle(id, on, label) {
+function labelToggle(id, on, label, key = '') {
   $(id).setAttribute('aria-pressed', String(on));
   $(id).setAttribute('aria-label', label);
-  $(id).title = label;
+  $(id).title = key ? `${label}（${key}）` : label;
 }
 
+function decorCounts() {
+  const counts = { plant: 0, rock: 0, wood: 0 };
+  for (const item of state.decor) counts[item.kind] = (counts[item.kind] || 0) + 1;
+  return counts;
+}
 function refreshCounters() {
-  const plants = state.decor.filter((d) => d.kind === 'plant').length;
-  const rocks = state.decor.filter((d) => d.kind === 'rock').length;
-  const woods = state.decor.filter((d) => d.kind === 'wood').length;
   $('aquarium-count').textContent = `${state.fish.length} 条小鱼 · ${state.decor.length} 件造景`;
-  $('fish-counter').textContent = state.fish.length >= MAX_FISH ? '已经住满啦' : `${state.fish.length} 位小伙伴`;
-  $('add-fish').disabled = !canEditAquarium() || state.fish.length >= MAX_FISH;
-  $('plant-counter').textContent = `水草 ${plants} / ${KIND_META.plant.max}`;
-  $('add-plant').disabled = !canEditAquarium() || plants >= KIND_META.plant.max || state.decor.length >= DECOR_MAX;
-  $('rock-counter').textContent = `石头 ${rocks} / ${KIND_META.rock.max}`;
-  $('add-rock').disabled = !canEditAquarium() || rocks >= KIND_META.rock.max || state.decor.length >= DECOR_MAX;
-  $('wood-counter').textContent = `沉木 ${woods} / ${KIND_META.wood.max}`;
-  $('add-wood').disabled = !canEditAquarium() || woods >= KIND_META.wood.max || state.decor.length >= DECOR_MAX;
+  $('fish-counter').textContent = `${state.fish.length} / ${MAX_FISH}`;
 }
 
 function refreshFishList() {
@@ -897,23 +990,22 @@ function refreshFishList() {
       const art = document.createElement('span'); art.className = 'fish-card-art';
       const name = document.createElement('b');
       const detail = document.createElement('small');
-      const bar = document.createElement('div'); bar.className = 'growth';
-      const fill = document.createElement('i'); bar.append(fill);
+      const bar = document.createElement('i'); bar.className = 'growth';
       card.append(art, name, detail, bar);
       card.onclick = () => { selectFish(fish.id); view?.greetFish?.(fish.id); markInteraction(); };
-      record = {card,art,name,detail,fill,artKey:''};
+      record = {card,art,name,detail,bar,artKey:''};
       fishCards.set(fish.id,record);
     }
-    const {card,art,name,detail,fill} = record;
+    const {card,art,name,detail,bar} = record;
     const stage = describeStage(fish.growth);
     const artKey = JSON.stringify([fish.species,fish.look?.v,fish.look?.seed,Math.round(fish.growth*60)]); // 每 15 秒的细微成长不必重画插画
     if (record.artKey !== artKey) { art.innerHTML = fishSVG(fish); record.artKey = artKey; }
     if (name.textContent !== fish.name) name.textContent = fish.name;
-    const description = `${stage.name} · ${Math.max(1, Math.floor(ageDays(fish.born, now)) + 1)} 天`;
+    const description = stage.name.replace(/期$/, '');
     if (detail.textContent !== description) detail.textContent = description;
-    fill.style.width = `${Math.max(3, fish.growth * 100)}%`;
+    bar.style.setProperty('--grown', String(Math.max(0.03, Math.min(1, fish.growth))));
     card.setAttribute('aria-current',String(fish.id === activeFishId));
-    card.setAttribute('aria-label', `查看 ${fish.name} 的信息`);
+    card.setAttribute('aria-label', `${fish.name}，${stage.name}，来了 ${Math.max(1, Math.floor(ageDays(fish.born, now)) + 1)} 天，成长 ${Math.round(fish.growth * 100)}%`);
     if (card !== cursor) list.insertBefore(card,cursor);
     cursor = card.nextElementSibling;
   }
@@ -922,12 +1014,9 @@ function refreshFishList() {
 
 function refreshPanels() {
   $('focus-view').disabled = (editMode === 'decor' || switchingRenderer || !view) && !observationUI?.active;
-  $('focus-view').title = editMode === 'decor' ? '先完成布景，再静静观赏' : '收起界面，静静看一会儿；Esc 返回';
+  $('focus-view').title = editMode === 'decor' ? '先完成布景，再静静看' : '静静看（H）';
   $('take-photo').disabled = editMode === 'decor' || switchingRenderer || !view;
-  $('take-photo').title = editMode === 'decor' ? '先完成布景，再留下这一刻' : '拍下当前画面，只在本机生成图片';
-  $('inspector-title').textContent = editMode === 'decor' ? '水底布景' : '成长手记';
-  $('fish-panel').hidden = editMode === 'decor';
-  $('decor-panel').hidden = editMode !== 'decor';
+  $('take-photo').title = editMode === 'decor' ? '先完成布景，再拍照' : '拍照（P）';
   refreshFishPanel();
   refreshDecorPanel();
 }
@@ -936,13 +1025,13 @@ function refreshFishPanel() {
   const fish = selectedFish();
   $('fish-detail').hidden = !fish;
   $('panel-empty').hidden = Boolean(fish);
-  $('panel-title').textContent = '小鱼的成长手记';
   if (!fish) return;
   const a = fishAppearance(fish);
   const stage = describeStage(fish.growth);
   const now = Date.now();
-  $('detail-name').textContent = fish.name;
-  $('detail-type').textContent = `${a.name} · ${stage.name}`;
+  if (document.activeElement !== $('fish-name')) $('fish-name').value = fish.name;
+  $('panel-title').textContent = `${fish.name}的近况`;
+  $('detail-type').textContent = `${a.name} · ${stage.name.replace(/期$/, '')}`;
   renderGrowthJournal(document, fish, temperament(fish).note);
   const portraitKey = `${fish.id}:${Math.round(fish.growth*60)}`;
   if ($('detail-art').dataset.key !== portraitKey) { $('detail-art').dataset.key = portraitKey; $('detail-art').innerHTML = fishSVG(fish); }
@@ -952,7 +1041,6 @@ function refreshFishPanel() {
     const key = node.dataset.stageDate, at = key === 'fry' ? fish.born : dates[key];
     node.textContent = Number.isFinite(at) ? new Date(at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '';
   }
-  $('follow-fish').hidden=viewMode!=='3d';
   $('detail-age').textContent = `${Math.max(1, Math.floor(ageDays(fish.born, now)) + 1)} 天`;
   $('detail-meals').textContent = `${fish.meals} 口`;
   $('detail-growth').textContent = `${Math.round(fish.growth * 100)}%`;
@@ -960,16 +1048,16 @@ function refreshFishPanel() {
   const remain = growthToNextStage(fish.growth);
   const nextStage = STAGES[stage.index + 1] || null;
   if (!nextStage) {
-    $('detail-next').textContent = '已经成年。之后还会慢慢变得更舒展一些。';
+    $('detail-next').textContent = '已经长大了，陪伴还在继续。';
   } else if (remain === 0) {
     $('detail-next').textContent = `马上进入${nextStage.name}。`;
   } else {
     const days = remain / GROWTH.naturalPerDay;
-    $('detail-next').textContent = `再长 ${Math.max(1, Math.ceil(days))} 天左右（正常喂食会更快）进入${nextStage.name}。`;
+    $('detail-next').textContent = `再有 ${Math.max(1, Math.ceil(days))} 天左右进入${nextStage.name}，喂食会快一些。`;
   }
   if (!engine.isCloud) { // 游客的进食记录就在本机；云端由服务端结算，不在这里猜
     const eaten = (fish.fedAt || []).filter((t) => now - t < 86400000).length;
-    $('detail-next').textContent += eaten >= GROWTH.bitesPerDay ? ' 今天已经吃饱了。' : ` 今天还能吃 ${GROWTH.bitesPerDay - eaten} 口长身体。`;
+    $('detail-next').textContent += eaten >= GROWTH.bitesPerDay ? '今天已经吃饱了。' : `今天还能吃 ${GROWTH.bitesPerDay - eaten} 口长身体。`;
   }
   const pending = engine.isCloud ? engine.pendingFeeds : 0;
   $('detail-pending').hidden = !pending;
@@ -977,82 +1065,56 @@ function refreshFishPanel() {
 }
 
 function refreshDecorPanel() {
-  const canUndo = canEditAquarium() && viewMode !== '2d' && undoStack.length > 0;
-  const undoBtn = $('decor-undo');
-  if (undoBtn) {
-    undoBtn.disabled = !canUndo;
-    undoBtn.title = canUndo ? '撤销上一步布景操作（Ctrl/⌘+Z）' : '暂无可撤销的布景操作';
-  }
-  const floatUndo = floatBar.querySelector('[data-decor-action="undo"]');
-  if (floatUndo) floatUndo.disabled = !canUndo;
+  const editable = canEditAquarium() && viewMode !== '2d';
+  const undo = floatBar.querySelector('[data-decor-action="undo"]');
+  undo.disabled = !(editable && undoStack.length > 0);
+  undo.title = undo.disabled ? '还没有可以撤销的操作' : '撤销（Ctrl/⌘+Z）';
   const picker = $('decor-picker');
-  if (picker) {
-    const signature = state.decor.map(d=>`${d.id}:${d.type}`).join('|');
-    if (signature !== decorPickerSignature) {
-      picker.replaceChildren(new Option('点选物件，或从这里选择',''));
-      for (const [i,d] of state.decor.entries()) {
-        const meta=KIND_META[d.kind];
-        const name=meta.types.find(t=>t.id===d.type)?.name || meta.name;
-        picker.add(new Option(`${name} · ${i+1}`, d.id));
-      }
-      decorPickerSignature=signature;
+  const signature = state.decor.map(d=>`${d.id}:${d.type}`).join('|');
+  if (signature !== decorPickerSignature) {
+    picker.replaceChildren(new Option(state.decor.length ? `${state.decor.length} 件` : '还没有',''));
+    for (const [i,d] of state.decor.entries()) {
+      const meta=KIND_META[d.kind];
+      const name=meta.types.find(t=>t.id===d.type)?.name || meta.name;
+      picker.add(new Option(`${i+1}. ${name}`, d.id));
     }
-    picker.value=selectedDecorId || '';
-    picker.disabled=!canEditAquarium() || viewMode==='2d';
+    decorPickerSignature=signature;
   }
+  picker.value=selectedDecorId || '';
+  picker.disabled=!editable || !state.decor.length;
   const item = state.decor.find((d) => d.id === selectedDecorId);
   const isPending = Boolean(item && item.id === pendingDecorId);
+  decorLibrary?.refresh({ counts: decorCounts(), full: state.decor.length >= DECOR_MAX, editable, selected: item || null });
   $('decor-detail').hidden = !item;
   $('decor-empty').hidden = Boolean(item);
+  $('decor-back').hidden = !item;
+  // 底部那一条：选中了才有方向和大小；还没放下的要先确认或取消。
+  floatBar.hidden = editMode !== 'decor';
+  $('decor-transform').hidden = !item;
+  $('float-confirm').firstElementChild.textContent = isPending ? '放在这里' : '完成';
+  $('float-cancel').hidden = !isPending;
+  $('decor-delete').disabled = !editable || isPending;
+  $('decor-reshuffle').disabled = !editable;
   if (!item) {
-    $('decor-title').textContent = editMode === 'decor' ? '点一件水草或石头开始摆。' : '摆一摆，让水底更自然。';
-    floatBar.hidden = true;
-    // 取消/移走后要清掉所有「待确认」痕迹，否则按钮会残留一行
-    $('decor-pending-actions').hidden = true;
-    $('float-confirm').hidden = true;
-    $('float-cancel').hidden = true;
+    $('decor-title').textContent = '布景';
     $('decor-state').textContent = '';
+    $('decor-float-name').textContent = '还没有选中造景';
     return;
   }
   const meta = KIND_META[item.kind];
   const typeName = meta.types.find((t) => t.id === item.type)?.name || meta.name;
   const index = state.decor.filter((d) => d.kind === item.kind).findIndex((d) => d.id === item.id) + 1;
-  $('decor-name').textContent = typeName;
-  $('decor-kind').textContent = `${meta.name} · 第 ${index} 件`;
+  $('decor-title').textContent = typeName;
+  $('decor-kind').textContent = isPending ? '还没放下，换个款式也可以' : `${meta.name} · 第 ${index} 件`;
   $('decor-state').textContent = isPending ? '待确认' : '已选中';
-  $('decor-title').textContent = isPending ? '这个造型可以吗？' : '正在编辑这一件。';
-  $('decor-pending-actions').hidden = !isPending;
-  const typesBox = $('decor-types');
-  if (typesBox && meta?.types?.length) {
-    if (typesBox.dataset.kind !== item.kind) {
-      typesBox.dataset.kind = item.kind;
-      typesBox.replaceChildren();
-      for (const t of meta.types) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'decor-type-chip';
-        chip.dataset.decorType = t.id;
-        chip.textContent = t.name;
-        chip.onclick = () => changeSelectedDecorType(t.id);
-        typesBox.append(chip);
-      }
-    }
-    const disabled = !canEditAquarium() || viewMode === '2d';
-    for (const chip of typesBox.querySelectorAll('[data-decor-type]')) {
-      chip.setAttribute('aria-pressed', String(chip.dataset.decorType === item.type));
-      chip.disabled = disabled;
-    }
-  }
-  // 浮动工具条位于鱼缸内底部：小屏上面板可能在折叠区，确认/取消也必须看得见。
-  floatBar.hidden = !(editMode === 'decor' && item);
-  if (item) $('decor-float-name').textContent = `${typeName} · ${isPending ? '待确认' : '已选中'}`;
-  $('float-confirm').hidden = false;
-  $('float-confirm').textContent = isPending ? '放在这里' : '完成布景';
-  $('float-cancel').hidden = !isPending;
-  floatBar.querySelector('[data-decor-action="delete"]').disabled = isPending;
-  for (const id of ['decor-rotate', 'decor-scale-down', 'decor-scale-up', 'decor-reshuffle', 'decor-delete']) {
-    $(id).disabled = isPending && id === 'decor-delete';
-  }
+  $('decor-float-name').textContent = `${typeName}，${isPending ? '待确认' : '已选中'}`;
+}
+
+decorLibrary = createDecorLibrary({ onAdd: (kind, type) => addDecorObject(kind, type), onSwitch: (type) => changeSelectedDecorType(type) });
+/** 素材小样由 3D 场景现场画一次；没有 3D 时布景本来就进不去。 */
+function prepareThumbnails() {
+  if (decorLibrary.hasThumbnails || !view?.decorThumbnails) return;
+  setTimeout(() => { try { decorLibrary.setThumbnails(view?.decorThumbnails?.() || {}); } catch { /* 小样画不出来时仍有名字可选 */ } }, 60);
 }
 
 // ------------------------------------------------------------------ 声音
@@ -1072,10 +1134,10 @@ async function setSound(on) {
   try {
     const active = await ambientAudio.setEnabled(on);
     writePrefs({ sound: active });
-    labelToggle('sound', active, active ? '关掉水声' : '打开水声');
+    labelToggle('sound', active, active ? '关掉水声' : '打开水声', 'M');
   } catch {
     writePrefs({ sound: false });
-    labelToggle('sound', false, '打开水声');
+    labelToggle('sound', false, '打开水声', 'M');
     toast('当前浏览器暂时无法播放水声。');
   }
 }
@@ -1090,8 +1152,9 @@ observationUI = createObservationUI({
   canEnter: () => editMode === 'view' && Boolean(view) && !switchingRenderer && !updateInProgress,
   onChange: active => {
     if(feedPoint)targetFood(false);
-    view?.resize?.();
-    setLens(active?'close':'tank');
+    if(active)setPlay(false);
+    contextMenu.close();
+    setLens('tank'); // 画面不跳：收起的只是界面，想近一点再点「近一点」
     wakeControls();
     markInteraction();refreshPanels();applyRuntimeActivity();
   }
@@ -1104,10 +1167,20 @@ function wakeControls() {
   if (observationUI?.active) idleTimer = setTimeout(() => document.body.classList.add('is-idle'), 4500);
 }
 for (const type of ['pointermove', 'pointerdown', 'keydown', 'focusin']) document.addEventListener(type, wakeControls, { passive: true });
+/** 照片从水面开始：工具栏那条空气裁掉，只留一线天光。拉近了看不到水面时原样保留。 */
+function trimAir(frame) {
+  const info = view?.cameraInfo, cut = Math.round((airHeight() - 8) * frame.height / Math.max(1, canvas.clientHeight));
+  if (!info || info.shownZoom > 1.02 || cut < 8 || frame.height - cut < 40) return frame;
+  const photo = document.createElement('canvas');
+  photo.width = frame.width; photo.height = frame.height - cut;
+  photo.getContext('2d').drawImage(frame, 0, -cut);
+  frame.width = frame.height = 1;
+  return photo;
+}
 photoUI = createPhotoUI({
   capture: () => {
     if (editMode !== 'view' || switchingRenderer || !view?.captureFrame) throw new Error('先回到观赏画面，再留下这一刻。');
-    return view.captureFrame();
+    return trimAir(view.captureFrame());
   },
   getContext: () => ({ night: lampOff(), fishCount: state.fish.length, decorCount: state.decor.length, when: dateStamp() }),
   getScope: () => engine.generation,
@@ -1125,33 +1198,20 @@ photoUI = createPhotoUI({
   onNotice: toast
 });
 $('lens').onclick=()=>setLens(lens==='fish'?'close':lens==='tank'?'close':'tank');
-$('follow-fish').onclick=()=>{
-  if(!selectedFish()||viewMode!=='3d')return;
-  if(observationUI.setActive(true))setLens('fish');
-};
+$('follow-fish').onclick=()=>followFish();
 $('take-photo').onclick = () => photoUI.open();
-$('field-guide').onclick = async () => {
-  try {
-    await prepareGalleryDialog();
-    renderFieldGuide(document);
-    $('guide-dialog').showModal();
-  } catch { toast('暂时无法打开观察册，请退出全屏后重试。'); }
-};
-$('guide-close').onclick = () => $('guide-dialog').close();
-$('inspector-close').onclick = () => {
-  $('inspector').open = false;
-  const target = inspectorReturnFocus?.isConnected && !inspectorReturnFocus.disabled && inspectorReturnFocus.getClientRects().length ? inspectorReturnFocus : canvas;
-  target.focus();
-};
+$('panel-button').onclick = togglePanel;
+$('panel-button-phone').onclick = togglePanel;
+$('panel-back').onclick = () => { panel.show('list', { focus: true }); };
+for (const button of document.querySelectorAll('.panel [data-panel-close]')) button.addEventListener('click', () => {
+  if (!panel.isPhone && editMode === 'view') { panelWanted = false; writePrefs({ panel: false }); }
+});
+for (const button of document.querySelectorAll('dialog [data-close]')) button.onclick = () => button.closest('dialog').close();
 
 // ------------------------------------------------------------------ 交互接线
 $('feed').onclick = () => {if(feedPoint)targetFood(false);feed();};
 $('aim-feed').onclick=()=>targetFood(!feedPoint);
-document.addEventListener('keydown',event=>{if(feedPoint&&event.key==='Escape')targetFood(false);});
 $('add-fish').onclick = () => openSpeciesPicker();
-$('add-plant').onclick = () => addDecorObject('plant');
-$('add-rock').onclick = () => addDecorObject('rock');
-$('add-wood').onclick = () => addDecorObject('wood');
 $('night').onclick = () => {
   if (!canEditAquarium()) return;
   const next = !lampOff();
@@ -1169,7 +1229,8 @@ $('lamp-auto').onchange = (event) => {
   toast(lampAuto ? '灯光会跟着这里的时间亮起和暗下。' : '灯光改回手动。');
 };
 $('sound').onclick = () => setSound(!ambientAudio.isRunning);
-$('fullscreen').hidden = !document.fullscreenEnabled;
+$('fullscreen').hidden = $('fullscreen-menu').hidden = !document.fullscreenEnabled;
+$('fullscreen-menu').onclick = () => { closeSettings(); $('fullscreen').click(); };
 $('fullscreen').onclick = async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
@@ -1178,15 +1239,14 @@ $('fullscreen').onclick = async () => {
   } catch { toast('此浏览器暂不支持全屏。'); }
 };
 $('camera-reset').onclick = () => {
-  if (viewMode === '2d') { toast('2D 模式不需要相机操作。'); return; }
   view?.resetCamera?.();
   closeSettings();
 };
 /** 选了会改变画面的设置就收起菜单：手机上它正好盖着鱼缸，不收起来看不到变化。 */
-function closeSettings() {
+function closeSettings({ focus = true } = {}) {
   if (!$('more-settings').open) return;
   $('more-settings').open = false;
-  $('more-button').focus({ preventScroll: true });
+  if (focus) $('more-button').focus({ preventScroll: true });
 }
 $('toggle-2d').onclick = () => { closeSettings(); setRenderer(viewMode === '3d' ? '2d' : '3d', { remember: true }); };
 $('retry-3d').onclick = () => {
@@ -1200,44 +1260,27 @@ $('quality').onchange = (event) => {
   markInteraction();
   toast(({auto:'已启用自动省电，会按运行情况调整效果。',low:'已切到省电模式。',high:'已切到精致模式。'})[quality]);
 };
-$('mode-view').onclick = () => applyEditMode('view');
 $('play-mode').onclick = () => {
-  if (viewMode !== '3d') return;
-  applyEditMode('view');
-  const enabled = view?.setPlayMode?.(!view?.playMode);
-  $('play-mode').setAttribute('aria-pressed', String(Boolean(enabled)));
-  showTip(enabled ? '移动鼠标或按住水面轻轻滑动，小鱼会慢慢跟过来。' : '轻触水面打招呼，用「喂一点」或空格投食。');
+  const next = !view?.playMode;
+  if (feedPoint) targetFood(false);
+  if (setPlay(next)) showTip(matchMedia('(pointer: coarse)').matches ? '按住水面慢慢划，小鱼会跟过来。' : '在水里慢慢移动鼠标，小鱼会跟过来。');
+  else hideTip();
 };
-$('mode-decor').onclick = () => {
+function toggleDecor() {
+  if (editMode === 'decor') { applyEditMode('view'); return; }
   if (!canEditAquarium()) return;
-  if (viewMode === '2d') { toast('布景编辑需要 3D 模式。'); return; }
+  if (viewMode === '2d') { toast('布景需要立体画面，请先换回立体。'); return; }
   applyEditMode('decor');
-};
+}
+$('mode-decor').onclick = toggleDecor;
+$('mode-decor-phone').onclick = toggleDecor;
+$('decor-library-button').onclick = () => panel.toggle('decor');
+$('decor-back').onclick = () => { deselectDecor(); $('decor-kinds').querySelector('[aria-pressed="true"]')?.focus(); };
 $('decor-picker')?.addEventListener('change', event => { if (event.target.value && canEditAquarium()) selectDecor(event.target.value); });
-$('decor-rotate').onclick = () => rotateDecor();
-$('decor-scale-down').onclick = () => scaleDecor(-0.08);
-$('decor-scale-up').onclick = () => scaleDecor(0.08);
 $('decor-reshuffle').onclick = () => reshuffleSelectedDecor();
 $('decor-delete').onclick = () => deleteSelectedDecor();
-$('decor-undo').onclick = () => restoreFromUndo();
-$('decor-confirm').onclick = () => confirmPendingDecor();
-$('decor-cancel').onclick = () => cancelPendingDecor();
-
-// 布景浮动工具条：动作转交给面板里的同名按钮，逻辑只有一份（面板在小屏上可能在折叠区）。
-const FLOAT_ACTION_TARGETS = {
-  rotate: 'decor-rotate',
-  'scale-down': 'decor-scale-down',
-  'scale-up': 'decor-scale-up',
-  reshuffle: 'decor-reshuffle',
-  undo: 'decor-undo',
-  delete: 'decor-delete'
-};
-for (const btn of floatBar.querySelectorAll('[data-decor-action]')) {
-  btn.onclick = () => {
-    const target = $(FLOAT_ACTION_TARGETS[btn.dataset.decorAction]);
-    if (target && !target.disabled) target.click();
-  };
-}
+const DECOR_ACTIONS = { undo: restoreFromUndo, rotate: rotateDecor, 'scale-down': () => scaleDecor(-0.08), 'scale-up': () => scaleDecor(0.08) };
+for (const button of floatBar.querySelectorAll('[data-decor-action]')) button.onclick = () => DECOR_ACTIONS[button.dataset.decorAction]?.();
 document.querySelectorAll('[data-decor-nudge]').forEach(button => {
   button.onclick = () => {
     if (!canEditAquarium()) return;
@@ -1249,69 +1292,82 @@ document.querySelectorAll('[data-decor-nudge]').forEach(button => {
 });
 $('float-confirm').onclick = () => {
   if (!canEditAquarium()) return;
-  if (pendingDecorId) {
-    if (!$('decor-confirm').disabled) $('decor-confirm').click();
-    return;
-  }
+  if (pendingDecorId) { confirmPendingDecor(); return; }
   save();
   applyEditMode('view');
-  toast('布景已完成。');
 };
-$('float-cancel').onclick = () => $('decor-cancel').click();
+$('float-cancel').onclick = () => cancelPendingDecor();
 $('detail-rename').onclick = () => openFishDialog(activeFishId);
 
-// 键盘：Ctrl/⌘+Z 撤销布景编辑；Esc 退出布景选择
+// 键盘。单个字母就能用，正在打字、菜单或对话框打开时不抢。
+const SHORTCUTS = {
+  s: togglePanel, b: toggleDecor, t: () => $('play-mode').click(), p: () => $('take-photo').click(), h: () => $('focus-view').click(),
+  l: () => $('night').click(), m: () => $('sound').click(), f: () => $('fullscreen').click()
+};
 document.addEventListener('keydown', (event) => {
-  if (event.target.closest?.('input, textarea, select, [contenteditable="true"], dialog[open]')) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && editMode === 'decor') {
+  if (event.defaultPrevented || document.querySelector('dialog[open]') || contextMenu.isOpen) return;
+  if (event.target.closest?.('input:not([type="checkbox"]):not([type="range"]), textarea, select, [contenteditable="true"]')) return;
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
+    if (editMode !== 'decor') return;
     event.preventDefault();
     restoreFromUndo();
+    return;
   }
-  if (event.key === 'Escape' && editMode === 'decor') applyEditMode('view');
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === 'Escape') {
+    if (feedPoint || view?.playMode) { targetFood(false); setPlay(false); hideTip(); }
+    else if (editMode === 'decor') { if (selectedDecorId) deselectDecor(); else applyEditMode('view'); }
+    else if (panel.open && panel.page === 'fish') { if (panelWanted && !panel.isPhone) panel.show('list'); else panel.close(); }
+    return;
+  }
+  const typing = event.target.closest?.('button, summary, input') && (event.key === ' ' || event.key === 'Enter');
+  if (typing || $('more-settings').open || event.repeat) return;
+  if (event.key === ' ' && event.target !== canvas) { event.preventDefault(); if (editMode === 'view') feed(); return; }
+  const run = SHORTCUTS[event.key.toLowerCase()];
+  if (run) { event.preventDefault(); run(); }
 });
 
 // ------------------------------------------------------------------ 鱼：添加 / 改名
+/** 选鱼：左边挑种类，右边就是会来到家里的那一条；不满意可以换一条同种的看看。 */
 function openSpeciesPicker() {
-  if (!canEditAquarium()) return;
-  if (state.fish.length >= MAX_FISH) return;
   const box = $('species-options');
-  box.replaceChildren();
-  FISH_TYPES.forEach((type) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'species-card';
-    btn.innerHTML = renderSpeciesPreview(type.id);
-    const name = document.createElement('b');
-    name.textContent = type.name;
-    const note = document.createElement('small');
-    note.textContent = type.note;
-    btn.append(name, note);
-    btn.onclick = () => previewFish(type.id);
-    box.append(btn);
-  });
-  resetPicker();
+  if (!box.childElementCount) {
+    for (const type of FISH_TYPES) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tile species-card';
+      button.dataset.species = type.id;
+      const art = document.createElement('span');
+      art.className = 'tile-art';
+      art.innerHTML = renderSpeciesPreview(type.id);
+      const name = document.createElement('span');
+      name.textContent = type.name;
+      button.append(art, name);
+      button.onclick = () => previewFish(type.id);
+      box.append(button);
+    }
+  }
+  const absent = FISH_TYPES.filter((type) => !state.fish.some((fish) => fish.species === type.id));
+  const pool = absent.length ? absent : FISH_TYPES; // 先介绍缸里还没有的种类
+  previewFish(pool[Math.floor(Math.random() * pool.length)].id);
   $('species-dialog').showModal();
 }
 
-function resetPicker(){
-  adoption=null;
-  $('adoption').hidden=true;
-  $('species-options').hidden=false;
-  $('species-random').hidden=false;
-}
 function previewFish(species){
   const fish=makeFish(state.fish.length,Date.now(),{species,taken:state.fish.map(f=>f.name)});
   adoption={fish,scope:engine.generation};
-  $('species-options').hidden=true;
-  $('species-random').hidden=true;
-  $('adoption').hidden=false;
-  $('new-fish-art').innerHTML=renderFishArtwork(fish);
-  $('new-fish-name').textContent=fish.name+' · '+fishAppearance(fish).name;
-  $('new-fish-note').textContent=temperament(fish).note+'。入缸后也可以给它改名。';
-  $('adopt').focus();
+  const info=describeFishType(species), full=state.fish.length>=MAX_FISH;
+  for(const tile of $('species-options').children)tile.setAttribute('aria-pressed',String(tile.dataset.species===species));
+  // 图里画它长大以后的样子：花色已经定了，刚来时会小一点、淡一点
+  $('new-fish-art').innerHTML=renderFishArtwork({...fish,growth:1});
+  $('new-fish-name').textContent=fish.name;
+  $('new-fish-kind').textContent=fishAppearance(fish).name;
+  $('new-fish-note').textContent=`${info.note}。${temperament(fish).note}。`;
+  $('new-fish-habit').textContent=`${info.shape}；${info.motion}`;
+  $('adopt').disabled=full||!canEditAquarium();
+  $('adopt').textContent=full?'鱼缸住满了':'请它入缸';
 }
-$('species-random').onclick=()=>previewFish(FISH_TYPES[Math.floor(Math.random()*FISH_TYPES.length)].id);
-$('choose-again').onclick=()=>{resetPicker();$('species-options').querySelector('button')?.focus();};
+$('species-random').onclick=()=>previewFish(adoption?.fish.species||FISH_TYPES[0].id);
 $('adopt').onclick=()=>{
   if(!adoption||adoption.scope!==engine.generation||!canEditAquarium()||state.fish.length>=MAX_FISH){
     $('species-dialog').close();toast('鱼缸已变化，请重新选择小鱼。');return;
@@ -1327,7 +1383,9 @@ $('adopt').onclick=()=>{
   $('undo-fish').hidden=false;
   undoFishTimer=setTimeout(clearNewFish,20000);
   view?.greetFish?.(fish.id);
-  toast(saved?fish.name+' 游进了你的水世界。':'已经入缸，尚未保存。请先导出。');
+  if(panel.open&&panel.page!=='decor')panel.show('list');
+  view?.spotlight?.(fish.id);
+  toast(saved?`${fish.name}游进来了。`:'已经入缸，尚未保存。请先导出。');
 };
 $('undo-fish').onclick=()=>{
   const last=recentlyAdded;clearNewFish();
@@ -1339,17 +1397,13 @@ $('undo-fish').onclick=()=>{
   if(save())toast('已撤销这次添鱼。');
 };
 
+/** 改名：直接在名字上改，和访达里改文件名一样。回车确认，Esc 放弃。 */
 function openFishDialog(id) {
   const fish = state.fish.find((f) => f.id === id);
-  if (!fish) return;
+  if (!fish || !canEditAquarium()) return;
   activeFishId = fish.id;
-  const a = fishAppearance(fish);
-  const stage = describeStage(fish.growth);
-  $('fish-title').textContent = fish.name;
-  $('fish-info').textContent = `${a.name} · ${stage.name} · 陪伴第 ${Math.max(1, Math.floor(ageDays(fish.born) + 1))} 天 · 已吃 ${fish.meals} 口 · 成长 ${Math.round(fish.growth * 100)}%`;
   const input = $('fish-name');
   input.value = fish.name;
-  $('fish-dialog').showModal();
   input.focus?.({ preventScroll: true });
   input.select?.();
 }
@@ -1359,28 +1413,20 @@ function submitFishRename() {
   if (!fish) return;
   const input = $('fish-name');
   const nextName = input.value.trim().slice(0, 16);
-  if (!nextName) {
-    input.value = fish.name;
-    input.focus?.({ preventScroll: true });
-    input.select?.();
-    toast('请输入一个名字，原名字没有改动。');
-    return;
-  }
-  if (nextName === fish.name) {
-    $('fish-dialog').close();
-    return;
-  }
+  if (!nextName || nextName === fish.name) { input.value = fish.name; return; }
   fish.name = nextName;
   applyState(state);
   save();
-  $('fish-dialog').close();
   toast('名字记住啦。');
 }
-$('rename').onclick = () => submitFishRename();
+$('fish-name').addEventListener('change', () => submitFishRename());
+$('fish-name').addEventListener('blur', () => { const fish = selectedFish(); if (fish) $('fish-name').value = fish.name; });
 $('fish-name').addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); $('fish-name').value = selectedFish()?.name || ''; $('fish-name').blur(); }
+  if (event.key !== 'Enter') return;
   event.preventDefault();
-  submitFishRename();
+  $('fish-name').blur();
 });
 
 // ------------------------------------------------------------------ 鱼缸背景
@@ -1390,25 +1436,25 @@ function ensureBackdropPresetsRendered() {
   for (const preset of BACKDROP_PRESETS) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'backdrop-card';
+    btn.className = 'tile backdrop-card';
     btn.dataset.backdropPreset = preset.id;
     btn.setAttribute('aria-pressed', 'false');
     const preview = document.createElement('canvas');
-    preview.className = 'backdrop-swatch';
+    const art = document.createElement('span');
+    art.className = 'tile-art';
     preview.width = 192;
     preview.height = 108;
     preview.setAttribute('aria-hidden', 'true');
     const pctx = preview.getContext('2d');
     if (pctx) paintPresetBackdrop(preset.id, pctx, preview.width, preview.height);
-    const title = document.createElement('b');
+    const title = document.createElement('span');
     title.textContent = preset.name;
-    const note = document.createElement('small');
-    note.textContent = preset.note;
-    btn.append(preview, title, note);
+    btn.title = preset.note;
+    art.append(preview);
+    btn.append(art, title);
     btn.onclick = () => {
       applyBackdrop({ kind: 'preset', presetId: preset.id }, {
-        statusText: `已换上「${preset.name}」背景。`,
-        toastText: `鱼缸背景已换为「${preset.name}」。`
+        statusText: `已换上「${preset.name}」。`
       });
     };
     grid.append(btn);
@@ -1446,6 +1492,7 @@ function applyBackdrop(nextPref, { statusText, toastText } = {}) {
   const normalized = normalizeBackdrop(nextPref);
   backdropPref = normalized;
   view?.setBackdrop?.(backdropPref);
+  refreshAll(); // 空气色跟着背景变，工具栏和浏览器标题栏一起换
   const saved = writeBackdropPref(backdropPref, storage);
   if (!saved.ok && normalized.kind === 'custom') {
     syncBackdropDialog(`已应用「${normalized.name}」；浏览器存储空间不足，刷新页面后会恢复默认水色。`);
@@ -1457,7 +1504,7 @@ function applyBackdrop(nextPref, { statusText, toastText } = {}) {
 }
 
 function openBackdropDialog() {
-  if ($('more-settings')) $('more-settings').open = false;
+  closeSettings();
   ensureBackdropPresetsRendered();
   const activeName = backdropPref.kind === 'custom'
     ? `当前使用自定义图片「${backdropPref.name || '自定义图片'}」。`
@@ -1471,8 +1518,7 @@ $('decor-backdrop-button')?.addEventListener('click', openBackdropDialog);
 $('backdrop-close')?.addEventListener('click', () => $('backdrop-dialog')?.close());
 $('backdrop-clear')?.addEventListener('click', () => {
   applyBackdrop(DEFAULT_BACKDROP, {
-    statusText: '已恢复默认的「清浅水色」背景。',
-    toastText: '鱼缸背景已恢复默认。'
+    statusText: '已恢复默认的「清浅水色」。'
   });
 });
 $('backdrop-upload')?.addEventListener('click', () => $('backdrop-file')?.click());
@@ -1487,7 +1533,7 @@ $('backdrop-file')?.addEventListener('change', async (event) => {
     const custom = await prepareCustomBackdrop(file);
     applyBackdrop(custom, {
       statusText: `已换上「${custom.name}」背景，仅保存在本机浏览器。`,
-      toastText: '鱼缸背景图片已换好。'
+      toastText: '背景换好了。'
     });
   } catch (error) {
     const message = error?.message || '这张图片暂时无法作为鱼缸背景，请换一张试试。';
@@ -1503,9 +1549,9 @@ $('backdrop-file')?.addEventListener('change', async (event) => {
 function showSaveProblem(){
   const alert=$('persistence-warning');
   const issue=engine.isCloud?'':store.guestIssue;
-  alert.textContent=issue==='unreadable'?'旧存档无法读取，已保护原件。请从「更多 → 存档与恢复」导出原件或恢复备份。':
-    issue==='changed'?'另一页已保存新进度，本页暂停保存。请在「存档与恢复」导出本页或打开最新存档。':
-    '本机保存未完成。请保留这一页，在「更多 → 存档与恢复」导出备份。';
+  $('persistence-copy').textContent=issue==='unreadable'?'旧存档无法读取，已保护原件。可以导出原件，或恢复一份备份。':
+    issue==='changed'?'另一页已保存新进度，本页暂停保存。可以导出这一页，或打开最新存档。':
+    '本机保存未完成。请先别关这一页，导出一份备份。';
   alert.hidden=false;
   $('save-status').textContent=issue==='changed'||issue==='unreadable'?'已暂停保存':'本机保存未完成';
   observationUI?.setActive(false);
@@ -1554,7 +1600,8 @@ async function refreshDurability() {
   node.textContent = describeDurability({ cloud, ...await readDurability({ request: !cloud }) });
   node.hidden = false;
 }
-$('storage-button').onclick=()=>{ $('more-settings').open=false;refreshRescue();$('storage-dialog').showModal();refreshDurability(); };
+$('storage-button').onclick=()=>{ closeSettings();refreshRescue();$('storage-dialog').showModal();refreshDurability(); };
+$('persistence-open').onclick=()=>$('storage-button').click();
 $('original-save').onclick=()=>{if(!engine.session&&store.guestOriginal!=null)exportSave(store.guestOriginal,'original');};
 $('open-latest').onclick=()=>{
   if(engine.session || !confirm('将打开另一页保存的鱼缸，本页未保存的改动会丢失。继续吗？'))return;
@@ -1641,6 +1688,7 @@ accountUI = createAccountUI({
   }
 });
 
+$('sharing-button').addEventListener('click', () => closeSettings()); // 先收起菜单，关掉面板后焦点才有地方可回
 if (collaborationEnabled) sharingUI = createSharingUI({button:$('sharing-button'),controller:{
   context:collaboration.context,
   listAquariums:sharingApi.listAquariums, openAquarium:collaboration.openAquarium, goPersonal:()=>collaboration.goPersonal(),
@@ -1676,6 +1724,9 @@ function startViews() {
 }
 
 $('quality').value = quality;
+if (panelWanted) panel.show('list');
+if (readPrefs().greeted) $('tank-tip').classList.add('is-quiet');
+else { writePrefs({ greeted: true }); showTip('点一下水面打个招呼，点小鱼看看它。'); }
 refreshAll();
 updateRendererChrome();
 // 3D 初始化（编译着色器）放到下一帧：先把界面、账号回调与同步请求跑起来，
@@ -1734,6 +1785,7 @@ window.addEventListener('offline', () => { engine.handleOffline(); refreshAll();
 if ('ResizeObserver' in window) {
   resizeObserver = new ResizeObserver(() => view?.resize?.());
   resizeObserver.observe(canvas);
+  resizeObserver.observe($('toolbar')); // 工具栏变高变矮，水面跟着走
 }
 
 // Coalesce visible/focus/online events from one foreground transition.
@@ -1769,7 +1821,7 @@ function showUpdate() {
   updateAvailable = Boolean(navigator.serviceWorker?.controller && serviceWorkerRegistration?.waiting);
   if (!$('update-banner')) return;
   $('update-banner').hidden = !updateAvailable;
-  $('update-copy').textContent = '有新的测试版本。当前改动保存后，可以更新。';
+  $('update-copy').textContent = '有新版本，保存后就可以更新。';
 }
 if ('serviceWorker' in navigator && location.protocol!=='file:') {
   navigator.serviceWorker.addEventListener('message', event => {
@@ -1843,7 +1895,7 @@ $('update-button')?.addEventListener('click', async () => {
     if (!updateRequested && previousFocus?.isConnected) previousFocus.focus();
   }
 });
-if ($('app-version')) { $('app-version').textContent = `V${APP_VERSION.replace(/\.0$/, '')} 测试版`; $('app-version').title = `${APP_VERSION} · ${SOURCE_SHA.slice(0,12)}`; }
+if ($('app-version')) { $('app-version').textContent = `V${APP_VERSION.replace(/\.0$/, '')} 测试版${SOURCE_SHA === 'offline' ? ' · 离线版' : ''}`; $('app-version').title = `${APP_VERSION} · ${SOURCE_SHA.slice(0,12)}`; }
 for (const note of document.querySelectorAll('[data-qa-note]')) note.hidden = !collaborationEnabled;
 
 // 供端到端测试与排障使用的只读探针（不暴露修改能力）。
@@ -1854,6 +1906,7 @@ window.__mofish = {
   get lightingMix() { return view?.lightingMix ?? null; },
   get cameraInfo() { return view?.cameraInfo ?? null; },
   get framing(){return lens;},
+  get panel() { return panel.open ? panel.page : null; },
   get observing() { return Boolean(observationUI?.active); },
   get quality() { return quality; },
   get editMode() { return editMode; },

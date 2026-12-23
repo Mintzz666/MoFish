@@ -168,7 +168,8 @@ export function createAccountUI({ auth, engine, store, config, onSessionChange =
       els.chip.title = `${describeStatus(snap.status)}${snap.user ? ` · ${snap.user.email}` : ''}${snap.message ? ` · ${snap.message}` : ''}`;
     }
     if (els.button) {
-      els.button.textContent = snap.user ? '账号' : (cloudReady ? '登录 / 注册' : '账号');
+      const label = els.button.querySelector?.('.account-label') || els.button;
+      label.textContent = snap.user ? '账号' : (cloudReady ? '登录 / 注册' : '账号');
       els.button.title = snap.user ? `已登录：${snap.user.email}` : '登录后可跨设备保存鱼缸';
     }
   }

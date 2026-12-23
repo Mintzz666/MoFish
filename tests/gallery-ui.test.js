@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { composePostcard, encodePNG, photoFilename, createPhotoUI } from '../web/ui/photo.js';
 import { createObservationUI } from '../web/ui/observation.js';
-import { describeFishType, renderFishArtwork, renderSpeciesPreview, renderFieldGuide } from '../web/ui/fish-art.js';
+import { describeFishType, renderFishArtwork } from '../web/ui/fish-art.js';
 import { FISH_TYPES } from '../web/catalog.js';
 
 class Node {
@@ -48,7 +48,7 @@ test('postcard keeps all pixels, bounded dimensions and only non-identifying met
   assert.ok(result.width<=1600&&result.height<=1400);
   assert.equal(result.calls.find(c=>c[0]==='drawImage')[1],frame);
   const text = result.calls.filter(c=>c[0]==='text').map(c=>c[1]).join(' ');
-  assert.match(text,/3 位小伙伴/);assert.match(text,/月光/);assert.doesNotMatch(text,/private-room|example|email/);
+  assert.match(text,/3 条小鱼/);assert.match(text,/月光/);assert.doesNotMatch(text,/private-room|example|email/);
   assert.deepEqual(frame,{width:6000,height:4000});
   const dated = composePostcard(frame,{doc:{createElement:canvas},when:'2026.12.22 · 冬至'});
   const stamp = dated.calls.find(c=>c[0]==='text'&&c[1].includes('冬至'));
@@ -175,15 +175,6 @@ test('photo share handles user cancel, share failure, and scope switch while sha
   assert.equal(scoped.nodes['photo-dialog'].open, false);
   assert.equal(scoped.nodes['photo-status'].textContent, statusBefore);
 });
-test('species picker preview matches read-only guide adult silhouettes for all nine types', () => {
-  const grid = new Node();
-  const doc = { getElementById: () => grid, createElement: tag => new Node(tag.toUpperCase()) };
-  renderFieldGuide(doc);
-  assert.equal(grid.children.length, FISH_TYPES.length);
-  for (let i = 0; i < FISH_TYPES.length; i++) {
-    assert.equal(renderSpeciesPreview(FISH_TYPES[i].id), grid.children[i].children[0].innerHTML);
-  }
-});
 test('artwork is deterministic, read-only, safe and gives all nine distinct body outlines', () => {
   const paths=new Set();
   for(const type of FISH_TYPES){
@@ -197,23 +188,18 @@ test('catalog observations derive from the actual catalog and describe habits ev
   for(const type of FISH_TYPES){const info=describeFishType(type.id);assert.equal(info.note,type.note);assert.equal(info.name,type.name);assert.match(info.motion,/喜欢.+水层/);assert.doesNotMatch(info.motion,/2D|3D/);assert.ok(info.shape.length>3);}
   assert.equal(describeFishType('unknown').id,'sunset');
 });
-test('read-only guide is constructed once and has no add-fish action', () => {
-  const grid=new Node();const doc={getElementById:()=>grid,createElement:tag=>new Node(tag.toUpperCase())};
-  renderFieldGuide(doc);renderFieldGuide(doc);assert.equal(grid.children.length,9);assert.ok(grid.children.every(card=>card.tagName==='ARTICLE'&&card.children.length===5));
-  assert.ok(grid.children.every(card=>card.children.every(child=>child.listeners.size===0)));
-});
 function observationHarness() {
-  const body=new Node('BODY'),header=new Node('HEADER'),main=new Node('MAIN'),column=new Node(),stage=new Node('SECTION','aquarium'),dialog=new Node('DIALOG'),other=new Node(),button=new Node('BUTTON','focus-view'),photo=new Node('BUTTON','take-photo'),feed=new Node('BUTTON','feed');
-  body.append(header,main,dialog);main.append(column,other);column.append(stage);stage.append(button,photo,feed);stage.column=column;stage.controls=[button,photo,feed];button.label=new Node('SPAN');
+  const body=new Node('BODY'),header=new Node('HEADER'),main=new Node('MAIN'),column=new Node(),stage=new Node('SECTION','aquarium'),dialog=new Node('DIALOG'),other=new Node(),button=new Node('BUTTON','focus-view'),menu=new Node('DIV','context-menu'),photo=new Node('BUTTON','take-photo'),feed=new Node('BUTTON','feed');
+  body.append(header,main,menu,dialog);main.append(column,other);column.append(stage);stage.append(button,photo,feed);stage.column=column;stage.controls=[button,photo,feed];button.label=new Node('SPAN');
   const doc={body,activeElement:button,getElementById:id=>id==='aquarium'?stage:button,querySelector:()=>dialog.open?dialog:null,addEventListener:(t,f)=>body.addEventListener(t,f)};
-  let canEnter=true,restored=null;const win={scrollX:0,scrollY:380,scrollTo:point=>{restored=point;}};
-  const api=createObservationUI({doc,win,canEnter:()=>canEnter});
-  return{api,body,header,other,button,photo,feed,column,dialog,get restored(){return restored;},forbid(){canEnter=false;}};
+  let canEnter=true;
+  const api=createObservationUI({doc,canEnter:()=>canEnter});
+  return{api,body,header,other,button,photo,feed,menu,dialog,forbid(){canEnter=false;}};
 }
-test('observation hides surrounding focus targets, retains exits, restores prior inert and scroll', () => {
+test('observation hides surrounding focus targets, retains exits and restores what was inert before', () => {
   const h=observationHarness();h.other.inert=true;assert.ok(h.api.setActive(true));assert.ok(h.header.inert&&h.feed.inert);assert.equal(h.photo.inert,false);assert.equal(h.button.inert,false);assert.equal(h.dialog.inert,false);
-  assert.equal(h.column.props.get('--observing-stage-height'),'540px');assert.equal(h.button.label.textContent,'退出观赏');
-  h.api.setActive(false);assert.equal(h.header.inert,false);assert.equal(h.feed.inert,false);assert.equal(h.other.inert,true);assert.equal(h.restored.top,380);assert.equal(h.column.props.has('--observing-stage-height'),false);assert.equal(h.button.label.textContent,'静静看');
+  assert.equal(h.menu.inert,false,'the shortcut menu still opens over the quiet water');assert.equal(h.button.label.textContent,'退出静静看');
+  h.api.setActive(false);assert.equal(h.header.inert,false);assert.equal(h.feed.inert,false);assert.equal(h.other.inert,true);assert.equal(h.button.label.textContent,'静静看');
 });
 test('observation refuses editing and does not consume modal Escape', () => {
   const h=observationHarness();h.forbid();assert.equal(h.api.setActive(true),false);

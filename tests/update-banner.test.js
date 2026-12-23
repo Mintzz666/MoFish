@@ -31,7 +31,7 @@ test('an existing controlled page still offers a real waiting update', () => {
   f.show();
   assert.equal(f.context.updateAvailable, true);
   assert.equal(f.nodes['update-banner'].hidden, false);
-  assert.match(f.nodes['update-copy'].textContent, /当前改动保存后/);
+  assert.match(f.nodes['update-copy'].textContent, /保存后就可以更新/);
 });
 
 test('activation reconciles a stale update banner without automatically reloading an old tab', () => {

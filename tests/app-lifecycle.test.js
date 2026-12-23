@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { initial, catchUp, canonicalState, updateDecor, validate } from '../web/model.js';
+import { DECOR_KINDS } from '../web/catalog.js';
 import { createGuestGrowthClock } from '../web/guest-growth.js';
 import { createLocalStore } from '../web/storage.js';
 import { createCollaborationRouter } from '../web/cloud/collaboration-router.js';
@@ -164,7 +165,7 @@ test('fish card artwork follows persisted look seed even when id/species/growth 
   const fish = state.fish[0];
   const card = { setAttribute() {}, nextElementSibling: null };
   const art = { innerHTML: '' };
-  const record = { card, art, name: {}, detail: {}, fill: { style: {} }, artKey: '' };
+  const record = { card, art, name: {}, detail: {}, bar: { style: { setProperty() {} } }, artKey: '' };
   const list = { firstElementChild: card };
   let renders = 0;
   const context = vm.createContext({ state, fishCards: new Map([[fish.id, record]]),
@@ -188,35 +189,28 @@ function renameHarness({ canEdit = true } = {}) {
   const listeners = new Map();
   let focused = 0, selected = 0, applied = 0, saved = 0;
   const notices = [];
-  const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
   const input = {
     value: '',
-    focus() { focused++; },
+    focus() { focused++; this.before = this.value; },
     select() { selected++; },
+    // 浏览器的规矩：先 change（内容变过才有），再 blur
+    blur() { if (this.value !== this.before) this.emit('change', {}); this.emit('blur', {}); },
     addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); },
     emit(type, event) { for (const fn of listeners.get(type) || []) fn(event); }
   };
-  const nodes = {
-    'fish-title': { textContent: '' },
-    'fish-info': { textContent: '' },
-    'fish-name': input,
-    'fish-dialog': dialog,
-    rename: { onclick: null }
-  };
+  const nodes = { 'fish-name': input };
   const context = vm.createContext({
     state, activeFishId: null,
     $: id => nodes[id],
     canEditAquarium: () => canEdit,
-    fishAppearance: () => ({ name: '落日金' }),
-    describeStage: () => ({ name: '鱼苗期' }),
-    ageDays: () => 0,
+    selectedFish: () => state.fish.find((f) => f.id === context.activeFishId),
     applyState() { applied++; },
     save() { saved++; return true; },
     toast: msg => notices.push(msg)
   });
   vm.runInContext(between('function openFishDialog(', '// ------------------------------------------------------------------ 存档面板'), context);
   return {
-    context, state, dialog, input, nodes, notices,
+    context, state, input, nodes, notices,
     get focused() { return focused; },
     get selected() { return selected; },
     get applied() { return applied; },
@@ -224,11 +218,10 @@ function renameHarness({ canEdit = true } = {}) {
   };
 }
 
-test('fish rename dialog focuses input, submits on Enter, and ignores IME composition Enter', () => {
+test('a fish is renamed in place: the field takes focus, Enter saves, an IME Enter does not', () => {
   const h = renameHarness();
   const fish = h.state.fish[0];
   h.context.openFishDialog(fish.id);
-  assert.equal(h.dialog.open, true);
   assert.equal(h.input.value, fish.name);
   assert.equal(h.focused, 1);
   assert.equal(h.selected, 1);
@@ -238,7 +231,6 @@ test('fish rename dialog focuses input, submits on Enter, and ignores IME compos
   h.input.emit('keydown', { key: 'Enter', isComposing: true, preventDefault() { prevented = true; } });
   assert.equal(prevented, false);
   assert.equal(h.saved, 0);
-  assert.equal(h.dialog.open, true);
 
   h.input.emit('keydown', { key: 'Enter', isComposing: false, keyCode: 229, preventDefault() { prevented = true; } });
   assert.equal(prevented, false);
@@ -249,7 +241,7 @@ test('fish rename dialog focuses input, submits on Enter, and ignores IME compos
   assert.equal(fish.name, '小橙子');
   assert.equal(h.applied, 1);
   assert.equal(h.saved, 1);
-  assert.equal(h.dialog.open, false);
+  assert.equal(h.input.value, '小橙子');
   assert.equal(h.notices.at(-1), '名字记住啦。');
 });
 
@@ -259,31 +251,31 @@ test('fish rename avoids redundant save on unchanged or blank input and respects
   const originalName = fish.name;
   h.context.openFishDialog(fish.id);
 
-  // Unchanged name closes quietly without saving or dirtying cloud sync.
-  h.nodes.rename.onclick();
-  assert.equal(h.dialog.open, false);
+  // Leaving the field with the name unchanged neither saves nor dirties cloud sync.
+  h.input.blur();
   assert.equal(h.applied, 0);
   assert.equal(h.saved, 0);
   assert.equal(h.notices.length, 0);
 
-  // Blank input restores original name, keeps dialog open, and does not save.
-  h.context.openFishDialog(fish.id);
-  h.input.value = '   ';
-  h.nodes.rename.onclick();
-  assert.equal(h.dialog.open, true);
-  assert.equal(fish.name, originalName);
-  assert.equal(h.input.value, originalName);
-  assert.equal(h.saved, 0);
-  assert.match(h.notices.at(-1), /请输入/);
+  // A blank name, or Escape halfway through typing, quietly restores the old one.
+  for (const leave of [() => h.input.blur(), () => h.input.emit('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} })]) {
+    h.context.openFishDialog(fish.id);
+    h.input.value = '   ';
+    leave();
+    assert.equal(fish.name, originalName);
+    assert.equal(h.input.value, originalName);
+    assert.equal(h.saved, 0);
+  }
 
-  // Read-only shared viewer cannot rename via click or Enter.
+  // Read-only shared viewer cannot rename at all.
   const ro = renameHarness({ canEdit: false });
   const roFish = ro.state.fish[0];
   const roOriginal = roFish.name;
   ro.context.openFishDialog(roFish.id);
+  assert.equal(ro.focused, 0);
+  ro.context.activeFishId = roFish.id;
   ro.input.value = '越权改名';
-  ro.nodes.rename.onclick();
-  ro.input.emit('keydown', { key: 'Enter', isComposing: false, preventDefault() {} });
+  ro.input.emit('change', {});
   assert.equal(roFish.name, roOriginal);
   assert.equal(ro.saved, 0);
 });
@@ -291,31 +283,14 @@ test('fish rename avoids redundant save on unchanged or blank input and respects
 test('decor undo button disabled state tracks history length, renderer mode, and edit access', () => {
   const state = initial(NOW);
   const undoBtn = { disabled: false, title: '' };
-  const floatUndo = { disabled: false };
-  const floatDelete = { disabled: false };
-  const floatBar = {
-    hidden: false,
-    querySelector(sel) {
-      if (sel === '[data-decor-action="undo"]') return floatUndo;
-      if (sel === '[data-decor-action="delete"]') return floatDelete;
-      return null;
-    }
-  };
-  const nodes = {
-    'decor-undo': undoBtn,
-    'decor-picker': null,
-    'decor-detail': { hidden: false },
-    'decor-empty': { hidden: false },
-    'decor-title': { textContent: '' },
-    'decor-pending-actions': { hidden: false },
-    'float-confirm': { hidden: false, textContent: '' },
-    'float-cancel': { hidden: false },
-    'decor-state': { textContent: '' }
-  };
+  const floatBar = { hidden: false, querySelector: (sel) => (sel === '[data-decor-action="undo"]' ? undoBtn : null) };
+  const nodes = new Proxy({}, { get: (all, id) => (all[id] ||= { hidden: false, disabled: false, textContent: '', value: '', firstElementChild: { textContent: '' }, replaceChildren() {}, add() {} }) });
+  const library = [];
   let canEdit = true, viewMode = '3d', stackLen = 0;
   const context = vm.createContext({
     state, floatBar, selectedDecorId: null, pendingDecorId: null, editMode: 'decor',
-    decorPickerSignature: '', KIND_META: {},
+    decorPickerSignature: '', KIND_META: DECOR_KINDS, DECOR_MAX: 24, Option: function Option() {}, decorCounts: () => ({}), decorLibrary: null,
+    createDecorLibrary: () => ({ refresh: (next) => library.push(next) }),
     undoStack: { get length() { return stackLen; } },
     get viewMode() { return viewMode; },
     canEditAquarium: () => canEdit,
@@ -325,23 +300,21 @@ test('decor undo button disabled state tracks history length, renderer mode, and
 
   context.refreshDecorPanel();
   assert.equal(undoBtn.disabled, true);
-  assert.equal(floatUndo.disabled, true);
-  assert.match(undoBtn.title, /暂无/);
+  assert.match(undoBtn.title, /还没有/);
+  assert.equal(nodes['decor-transform'].hidden, true, 'nothing to nudge until a piece is selected');
 
   stackLen = 2;
   context.refreshDecorPanel();
   assert.equal(undoBtn.disabled, false);
-  assert.equal(floatUndo.disabled, false);
   assert.match(undoBtn.title, /撤销/);
 
   viewMode = '2d';
   context.refreshDecorPanel();
   assert.equal(undoBtn.disabled, true);
-  assert.equal(floatUndo.disabled, true);
 
   viewMode = '3d';
   canEdit = false;
   context.refreshDecorPanel();
   assert.equal(undoBtn.disabled, true);
-  assert.equal(floatUndo.disabled, true);
+  assert.equal(library.at(-1).editable, false, 'a viewer cannot add pieces either');
 });

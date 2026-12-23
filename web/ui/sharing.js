@@ -107,7 +107,6 @@ export function createSharingUI({ doc = globalThis.document, host = doc?.body, b
   closeButton.className = 'sharing-close';
   closeButton.type = 'button';
   closeButton.setAttribute('aria-label', '关闭共享面板');
-  closeButton.textContent = '×';
   header.append(eyebrow, title, closeButton);
 
   const lead = doc.createElement('p');
@@ -300,7 +299,7 @@ export function createSharingUI({ doc = globalThis.document, host = doc?.body, b
       box.append(node('p', '请稍后重新打开共享面板。', 'sharing-section-detail'));
     } else {
       box.append(node('h3', '先登录 MoFish 账号', 'sharing-section-title'));
-      box.append(node('p', '请点页面顶部「登录 / 注册」完成登录，再重新打开共享面板。这里不会代填密码。', 'sharing-section-detail'));
+      box.append(node('p', '在小鱼列表最下面点「登录 / 注册」，登录后再回到这里。', 'sharing-section-detail'));
     }
     box.append(buttonNode('sharing-guest-close', '知道了', close, { className: 'sharing-button sharing-button-primary' }));
     content.replaceChildren(box);

@@ -57,19 +57,3 @@ export function renderFishArtwork(fish) {
 export function renderSpeciesPreview(typeId) {
   return renderFishArtwork({ species: typeId, growth: 1, look: { seed: hashSeed(`guide:${typeId}`), v: 1 } });
 }
-
-export function renderFieldGuide(doc) {
-  const grid = doc.getElementById('guide-grid');
-  if (grid.childElementCount) return;
-  for (const type of FISH_TYPES) {
-    const info = describeFishType(type.id);
-    const card = doc.createElement('article'); card.className = 'guide-card';
-    const art = doc.createElement('div'); art.className = 'guide-art';
-    art.innerHTML = renderSpeciesPreview(type.id);
-    const name = doc.createElement('h3'); name.textContent = info.name;
-    const note = doc.createElement('p'); note.className = 'guide-note'; note.textContent = info.note;
-    const shape = doc.createElement('p'); shape.className = 'guide-meta'; shape.textContent = info.shape;
-    const motion = doc.createElement('p'); motion.className = 'guide-meta'; motion.textContent = info.motion;
-    card.append(art, name, note, shape, motion); grid.append(card);
-  }
-}
