@@ -648,6 +648,13 @@ async function run() {
   screenshotPaths.desktop3d = path.relative(repo, desktopShot);
 
   stage = 'viewer permissions and removal';
+  // 新界面的「＋」也是九种鱼的介绍入口。先以编辑身份挑鱼，再在同一窗口检查真正的写入按钮。
+  await openList(editorPage);
+  await editorPage.click('#add-fish');
+  await waitFor(editorPage,
+    'document.getElementById("species-dialog")?.open && document.getElementById("adopt")?.disabled === false',
+    'editor can adopt before role change');
+  const fishBeforeDowngrade = await editorPage.evaluate('window.__mofish.state.fish.map(f=>f.id)');
   await openSharing(ownerPage);
   await waitFor(ownerPage,
     `(()=>[...document.querySelectorAll(".sharing-member-item")].some(row=>row.textContent.includes(${JSON.stringify(editor.email)})))()`,
@@ -661,20 +668,46 @@ async function run() {
   requireCheck('主人将编辑成员权限改为仅观看', true);
 
   await editorPage.front();
+  const viewerControls = `document.getElementById("room-label")?.textContent.includes("仅观看") &&
+    ["mode-decor","mode-decor-phone","feed","aim-feed","night","detail-rename","fish-name","import","adopt"]
+      .every(id => document.getElementById(id)?.disabled === true)`;
   await waitFor(editorPage,
-    'document.getElementById("mode-decor")?.disabled === true && document.getElementById("add-fish")?.disabled === true && document.getElementById("night")?.disabled === true && document.getElementById("detail-rename")?.disabled === true',
+    viewerControls,
     'editor write controls disabled after viewer role', 90_000);
   requireCheck('viewer 权限生效后编辑页面写入按钮禁用', true);
+  requireCheck('在选鱼时被改为仅观看，能继续看九种鱼但不能确认入缸',
+    await editorPage.evaluate('document.getElementById("species-dialog").open && document.querySelectorAll("#species-options button").length === 9 && document.getElementById("adopt").disabled'));
+  const currentSpecies = `document.querySelector('#species-options button[aria-pressed="true"]')?.dataset.species`;
+  const originalSpecies = await editorPage.evaluate(currentSpecies);
+  await editorPage.click('#species-options button:not([aria-pressed="true"])');
+  const nextSpecies = await editorPage.evaluate(currentSpecies);
+  requireCheck('仅观看可以浏览另一种鱼', originalSpecies && nextSpecies && originalSpecies !== nextSpecies);
+  await editorPage.click('#adopt');
+  requireCheck('仅观看时换一种鱼仍不能入缸，鱼群不变',
+    await editorPage.evaluate(viewerControls) &&
+    await editorPage.evaluate('document.getElementById("species-dialog").open') &&
+    JSON.stringify(await editorPage.evaluate('window.__mofish.state.fish.map(f=>f.id)')) === JSON.stringify(fishBeforeDowngrade));
+  await editorPage.click('#species-dialog [data-close]');
+  await waitFor(editorPage, 'document.getElementById("species-dialog")?.open === false', 'close species guide');
   await editorPage.evaluate('document.getElementById("tank").focus()');
   await editorPage.send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32});
   await editorPage.send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});
   requireCheck('viewer 在2D画布按空格也不能生成本机食物',await editorPage.evaluate('window.__mofish.motionInfo.foodCount === 0'));
   await editorPage.click('#toggle-2d');
   await waitFor(editorPage,'window.__mofish.renderer === "3d"','viewer 3D ready',90_000);
+  requireCheck('viewer 切回立体画面时写入按钮仍禁用', await editorPage.evaluate(viewerControls));
   await editorPage.evaluate('document.getElementById("tank").focus()');
   await editorPage.send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32});
   await editorPage.send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});
   requireCheck('viewer 在3D画布按空格也不能生成本机食物',await editorPage.evaluate('window.__mofish.motionInfo.foodCount === 0'));
+  await openList(editorPage);
+  await editorPage.click('#add-fish');
+  await waitFor(editorPage, 'document.getElementById("species-dialog")?.open === true', 'reopen species guide as viewer');
+  requireCheck('仅观看重新打开添鱼入口仍不能收养，原有鱼群不变',
+    await editorPage.evaluate(viewerControls) &&
+    JSON.stringify(await editorPage.evaluate('window.__mofish.state.fish.map(f=>f.id)')) === JSON.stringify(fishBeforeDowngrade));
+  await editorPage.click('#species-dialog [data-close]');
+  await waitFor(editorPage, 'document.getElementById("species-dialog")?.open === false', 'close read-only species guide');
 
   await ownerPage.front();
   const removeId = await findMemberControl(ownerPage, editor.email, 'button');
