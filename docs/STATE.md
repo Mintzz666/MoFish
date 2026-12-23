@@ -4,7 +4,8 @@
 
 ## v0.3.1 · 窗口就是鱼缸
 
-- **版本**　主干为 `main`，本轮版本为 v0.3.1。对照版本为 [v0.3.0](https://github.com/Mintzz666/MoFish/tree/v0.3.0)（`7949baa`）。现有 Cloudflare Workers Builds 连接主干，推送前应核对站点授权和更新范围。GitHub 发版与站点上线结果分别记录在 [PR #2](https://github.com/Mintzz666/MoFish/pull/2)。本轮未启用正式云服务做测试。
+- **发布**　主干为 `main`。[v0.3.1](https://github.com/Mintzz666/MoFish/tree/v0.3.1)（`5c68840`）已在 [PR #2](https://github.com/Mintzz666/MoFish/pull/2) 合入并发布，站点单独获准同步。对照版本为 [v0.3.0](https://github.com/Mintzz666/MoFish/tree/v0.3.0)（`7949baa`）。Cloudflare Workers Builds 连接主干，推送前应核对站点授权和更新范围。站点保持游客本机保存，未配置正式云端账号。
+- **首页重开补丁**　[PR #3](https://github.com/Mintzz666/MoFish/pull/3) 修复静态站点跳转后，浏览器可能拒绝用缓存首页刷新、打开第二页或断网重开的问题。原站点仍使用原网址。保留网站数据，切换入口前先导出存档。详见[部署后复测](NATIVE-REDESIGN.md#静态站点部署后复测)。
 - **交付**　Mac 从 Windows 的 `t3/feat/native-redesign`（`a4d94dd`）切出 `codex/native-redesign-final`。已包含 `t3/feat/v0.3-living-aquarium`（`8f540ae`）和主干的 `dfac523`。两条 Windows 分支保留原状。画面、交互和兼容性取舍见 [设计说明](VISUAL-DESIGN.md) 与 [版本记录](../CHANGELOG.md)。
 - **体验**　小像素鱼游在整扇窗口里，水深随窗口变化。滚轮直接拉近拉远，横向滚动平移。开关灯时工具栏文字和底色同步切换，水下保留渐变。关灯后重开或从平面切回立体，第一眼就是夜景。Mac 端修正了水面错位、手机抽屉转屏、全屏右键菜单、静静看中的详情与改名、快捷键和布景选择等问题。共养时，已经打开的选鱼窗口也会跟随权限和鱼缸余位更新。
 - **存档**　保留 v2、鱼的种子、成长规则和造景位置。用 v0.3.0 新建的测试缸验证过隔离导入、重开和从新版离线文件导回旧版。修正了断网重开时离线就绪判断延迟和立体画面提示被盖掉的问题。导入后能立即导出被替换的本机原件。切换浏览器、独立应用或离线文件前要先导出备份。没有接触在用存档。
