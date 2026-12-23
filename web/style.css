@@ -407,6 +407,10 @@ body:not(.is-observing) .quiet-only { display: none; }
 
 /* ------------------------------------------------------------------ 手机竖屏：侧栏变成底部抽屉，操作条变成标签栏 */
 @media (max-width: 699px) {
+  /* 抽屉和弹层几乎占满屏幕：用不透明的底色，不实时模糊后面的动画，省电 */
+  :root { --sheet: #f7f9f9; }
+  :root[data-theme="dark"] { --sheet: #1e262b; }
+  .panel, .sheet, .notice-card { -webkit-backdrop-filter: none; backdrop-filter: none; }
   #panel-button, #mode-decor { display: none; }
   .toolbar { padding-left: max(18px, env(safe-area-inset-left)); }
   .window-title h1 { font-size: 17px; }

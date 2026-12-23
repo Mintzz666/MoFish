@@ -8,6 +8,7 @@ import { fishAppearance, decorAppearance, stageOf, temperament } from './model.j
 import { uprightFishPose } from './aquarium/sprite-motion.js';
 import { advanceMotion, clamp, damp } from './aquarium/motion.js';
 import { beckon, createSwimmer, familiarity, lureTo, physique, setMood, stepSwimmer } from './aquarium/swim.js';
+import { listenForPinch } from './aquarium/pinch.js';
 import { createRig } from './aquarium/frame.js';
 import { TANK, sandHeightAt } from './aquarium/tank.js';
 import { WATER_TINTS, paintDistantGarden } from './aquarium/scene-palette.js';
@@ -597,7 +598,7 @@ export function createView2D({
     onContext({ kind: id ? 'fish' : 'water', id, u: p.x / W, v: p.y / H, x: event.clientX, y: event.clientY });
   }
   function onPointerDown(event) {
-    if (event.button) return;
+    if (event.button || (event.ctrlKey && event.pointerType === 'mouse')) return; // Mac 上 Control+点击就是右键
     notifyInteraction();
     const p = local(event);
     pointers.set(event.pointerId, p);
@@ -657,6 +658,7 @@ export function createView2D({
     if (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) rig.pan(-event.deltaX / Math.max(220, W), 0);
     else rig.zoom(Math.exp(clamp(step * (event.ctrlKey ? 0.008 : 0.0011), -0.14, 0.14)), p.x / W, p.y / H);
   }, { passive: false });
+  listenForPinch(canvas, { signal: listenerController.signal, busy: () => pointers.size > 0, onZoom: (...step) => { notifyInteraction(); rig.zoom(...step); } });
 
   function feedRandom() {
     if (!canFeed()) return false;

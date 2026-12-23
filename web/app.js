@@ -1308,7 +1308,7 @@ document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || document.querySelector('dialog[open]') || contextMenu.isOpen) return;
   if (event.target.closest?.('input:not([type="checkbox"]):not([type="range"]), textarea, select, [contenteditable="true"]')) return;
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
-    if (editMode !== 'decor') return;
+    if (editMode !== 'decor' || event.shiftKey) return; // Mac 上 ⇧⌘Z 是「重做」，不能当成又一次撤销
     event.preventDefault();
     restoreFromUndo();
     return;
@@ -1326,6 +1326,9 @@ document.addEventListener('keydown', (event) => {
   const run = SHORTCUTS[event.key.toLowerCase()];
   if (run) { event.preventDefault(); run(); }
 });
+
+// Mac 的 Safari 里，在工具栏或侧栏上捏合会把整个窗口放大；鱼缸自己会接住捏合，别处直接拦下。触屏保留系统的放大手势。
+for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, (event) => { if (!matchMedia('(pointer: coarse)').matches) event.preventDefault(); }, { passive: false });
 
 // ------------------------------------------------------------------ 鱼：添加 / 改名
 /** 选鱼：左边挑种类，右边就是会来到家里的那一条；不满意可以换一条同种的看看。 */

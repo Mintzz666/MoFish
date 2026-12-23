@@ -12,6 +12,7 @@ import { FISH_TYPE_BY_ID, DECOR_KINDS } from '../catalog.js';
 import { fishAppearance, decorAppearance, hashSeed, stageOf, temperament } from '../model.js';
 import { advanceMotion, damp } from './motion.js';
 import { createSwimmer, stepSwimmer, setMood, beckon, familiarity, lureTo, physique } from './swim.js';
+import { listenForPinch } from './pinch.js';
 import { createRenderPolicy } from '../render-policy.js';
 
 const MAX_FOOD = 40;
@@ -733,7 +734,7 @@ export function createView3D({
       onContext({ kind: hit?.kind || 'none', id: hit?.id, u: p.x / p.width, v: p.y / p.height, x: event.clientX, y: event.clientY });
     };
     const onPointerDown = (event) => {
-      if (event.button) return; // 右键、中键不参与拖动和点按
+      if (event.button || (event.ctrlKey && event.pointerType === 'mouse')) return; // 右键、中键，以及 Mac 上等于右键的 Control+点击，都不参与拖动和点按
       notifyInteraction();
       canvas.focus?.();
       pointers.set(event.pointerId, getPointer(event));
@@ -920,6 +921,7 @@ export function createView3D({
       scene3d?.zoom(Math.exp(amount), (event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
     };
     canvas.addEventListener('wheel', onWheel, { passive: false, signal: listenerController.signal });
+    listenForPinch(canvas, { signal: listenerController.signal, busy: () => pointers.size > 0, onZoom: (...step) => { notifyInteraction(); scene3d?.zoom(...step); } });
 
     const onKeyDown = (event) => {
       notifyInteraction();

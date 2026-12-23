@@ -9,6 +9,7 @@ import { createRenderPolicy } from '../web/render-policy.js';
 import { TANK, QUALITY, sandHeightAt } from '../web/aquarium/scene.js';
 import { createRig } from '../web/aquarium/frame.js';
 import * as swim from '../web/aquarium/swim.js';
+import { listenForPinch } from '../web/aquarium/pinch.js';
 import { damp } from '../web/aquarium/motion.js';
 import { createFishMesh, disposeFish } from '../web/aquarium/fish.js';
 import { createDecorMesh, disposeDecor } from '../web/aquarium/decor.js';
@@ -139,7 +140,7 @@ function view3dHarness(options = {}) {
   };
   const scope = vm.createContext({ THREE, TANK, QUALITY, sandHeightAt,
     createTankScene: () => facade, createFishMesh, disposeFish, createDecorMesh, disposeDecor,
-    FISH_TYPE_BY_ID, DECOR_KINDS, ...model, ...swim, damp, createRenderPolicy, AbortController,
+    FISH_TYPE_BY_ID, DECOR_KINDS, ...model, ...swim, listenForPinch, damp, createRenderPolicy, AbortController,
     performance: { now: () => 100 },
     advanceMotion() { throw new Error('capture must not advance motion'); },
     setTimeout: (run, ms) => { timers.push({ run, ms }); return timers.length; }, clearTimeout() {},
@@ -293,6 +294,31 @@ test('the wheel and the trackpad belong to the tank: zoom at the pointer, slide 
   h.view.dispose();
 });
 
+test('a Safari trackpad pinch zooms the tank instead of the page, and never doubles up with fingers on glass', (t) => {
+  installCanvasEnvironment(t, animationQueue());
+  for (const flat of [false, true]) {
+    const h = flat ? null : view3dHarness(), canvas = h ? h.canvas : recordingCanvas(), zooms = [];
+    const view = h ? h.view : createView2D({ canvas, quality: 'low' });
+    if (h) h.facade.zoom = (...args) => zooms.push(args);
+    let stopped = 0;
+    const gesture = (type, scale) => canvas.dispatch(type, { scale, clientX: 80, clientY: 135, preventDefault() { stopped += 1; } });
+    const before = view.cameraInfo;
+    gesture('gesturestart', 1); gesture('gesturechange', 1.1); gesture('gesturechange', 1.32); gesture('gestureend', 1.32);
+    assert.equal(stopped, 4, 'the page itself never magnifies');
+    if (h) {
+      assert.deepEqual(zooms.map((z) => z.slice(1)), [[0.25, 0.75], [0.25, 0.75]]);
+      assert.ok(Math.abs(zooms[0][0] * zooms[1][0] - 1 / 1.32) < 1e-9, 'the steps add up to exactly how far the fingers moved');
+    } else assert.ok(Math.abs(view.cameraInfo.zoom / before.zoom - 1.32) < 1e-6);
+    const settled = view.cameraInfo?.zoom, count = zooms.length;
+    canvas.dispatch('pointerdown', pointerAt(40, 60, { pointerType: 'touch' }));
+    canvas.dispatch('pointerdown', pointerAt(90, 60, { pointerType: 'touch', pointerId: 2 }));
+    gesture('gesturestart', 1); gesture('gesturechange', 1.5);
+    assert.equal(stopped, 6);
+    assert.ok(zooms.length === count && (h || view.cameraInfo.zoom === settled), 'on an iPhone the fingers already did the work');
+    view.dispose();
+  }
+});
+
 function pointerAt(x, y, extra = {}) {
   return { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: x, clientY: y, preventDefault() {}, ...extra };
 }
@@ -307,6 +333,13 @@ test('a right click or a long press opens the shortcut menu once, and never coun
   h.canvas.dispatch('pointerdown', pointerAt(40, 60, { button: 2 }));
   h.canvas.dispatch('pointerup', pointerAt(40, 60, { button: 2 }));
   assert.equal(picks.length, 0);
+  const quiet = h.ripples;
+  h.canvas.dispatch('pointerdown', pointerAt(200, 60, { ctrlKey: true }));
+  h.canvas.dispatch('contextmenu', pointerAt(200, 60, { ctrlKey: true }));
+  h.canvas.dispatch('pointerup', pointerAt(200, 60, { ctrlKey: true }));
+  assert.equal(menus.length, 2, 'on a Mac, Control-click is a right click');
+  assert.ok(h.ripples === quiet && picks.length === 0, 'and not a tap as well');
+  menus.length = 1;
   h.timers.at(-1)?.cancel?.();
   h.canvas.dispatch('pointerdown', pointerAt(200, 60, { pointerType: 'touch' }));
   const hold = h.timers.at(-1);

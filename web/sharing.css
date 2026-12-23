@@ -71,7 +71,7 @@
   .sharing-section-detail, .sharing-note, .sharing-empty, .sharing-viewer-note, .sharing-account-line { font-size: 12.5px; }
 }
 @media (max-width: 699px) {
-  .sharing-dialog { width: 100%; max-width: none; max-height: 90dvh; margin: auto 0 0; border-radius: 22px 22px 0 0; }
+  .sharing-dialog { width: 100%; max-width: none; max-height: 90dvh; margin: auto 0 0; border-radius: 22px 22px 0 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .sharing-dialog[open] { animation-name: rise; animation-duration: .42s; }
   .sharing-title { font-size: 18px; }
   .sharing-member-item { flex-direction: column; align-items: stretch; }

@@ -63,6 +63,8 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   await page.shot('gallery-decor.png');
   await page.click('#float-confirm');
   const undoReady=await page.evaluate('!'+undo+'.disabled');
+  await page.evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Z',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}))");
+  check('Mac 的重做快捷键不会被当成又一次撤销',await page.evaluate('!'+undo+'.disabled'));
   await page.click('[data-decor-action="undo"]');
   const undoReset=await page.evaluate(undo+'.disabled');
   check('布景撤销按钮随历史状态正确禁用与恢复',undoEmpty&&undoReady&&undoReset,JSON.stringify({undoEmpty,undoReady,undoReset}));
