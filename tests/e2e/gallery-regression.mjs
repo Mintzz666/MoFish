@@ -243,6 +243,23 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
     check(mode+' 再转竖屏，抽屉重新托起水景',await waitFor(page,lifted));
     await page.click('#list-panel [data-panel-close]');await settle(page);
     await waitFor(page,'!'+lifted);
+    for (const restored of [false, true]) {
+      await key('h');await settle(page);
+      const tucked = await page.evaluate("window.__mofish.observing && window.__mofish.panel==="+(restored ? "'list'" : "null")+" && !"+visible('list-panel'));
+      await key('s');await settle(page);
+      check(mode+' 静静看按 S 打开可见列表，进入时抽屉'+(restored?'已开':'已关'),tucked && await page.evaluate(
+        "!window.__mofish.observing && window.__mofish.panel==='list' && "+visible('list-panel')
+        +" && document.getElementById('list-panel').contains(document.activeElement)"));
+    }
+    await key('s');await settle(page);
+    await key('h');
+    const wasQuiet = await page.evaluate('window.__mofish.observing && !window.__mofish.playMode');
+    await key('t');
+    check(mode+' 静静看按 T 进入逗鱼并显示已开启的按钮',wasQuiet && await page.evaluate(
+      "!window.__mofish.observing && window.__mofish.playMode && document.getElementById('play-mode').getAttribute('aria-pressed')==='true' && "+visible('play-mode')));
+    await key('Escape');
+    check(mode+' Esc 退出逗鱼，回到无抽屉的整缸',await waitFor(page,
+      "!window.__mofish.playMode && !window.__mofish.observing && !window.__mofish.panel && !"+lifted));
     // 手机上长按等于右键：真的发触摸，等菜单弹出来
     await page.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:phoneBox.x+60,y:phoneBox.y-120}]});
     const held=await waitFor(page,`(()=>{const m=document.getElementById('context-menu');return !m.hidden&&[...m.querySelectorAll('button')].some(b=>b.textContent.includes('在这里喂食'))&&[...m.querySelectorAll('button')].every(b=>b.getBoundingClientRect().height>=43.5);})()`,{timeoutMs:4000,intervalMs:60});

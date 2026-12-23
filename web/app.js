@@ -468,7 +468,11 @@ function makeRoom() {
 }
 function togglePanel() {
   if (editMode === 'decor') { panel.toggle('decor'); return; }
-  panel.toggle('list');
+  if (observationUI?.active) {
+    // 静静看暂时藏起面板。即使进来前列表已开，按 S 也应该看到它。
+    observationUI.setActive(false);
+    panel.show('list', { focus: true });
+  } else panel.toggle('list');
   if (!panel.isPhone) { panelWanted = panel.open; writePrefs({ panel: panelWanted }); }
 }
 
@@ -1278,6 +1282,7 @@ $('quality').onchange = (event) => {
   toast(({auto:'已启用自动省电，会按运行情况调整效果。',low:'已切到省电模式。',high:'已切到精致模式。'})[quality]);
 };
 $('play-mode').onclick = () => {
+  if (observationUI.active) observationUI.setActive(false);
   const next = !view?.playMode;
   if (feedPoint) targetFood(false);
   if (setPlay(next)) showTip(matchMedia('(pointer: coarse)').matches ? '按住水面慢慢划，小鱼会跟过来。' : '在水里慢慢移动鼠标，小鱼会跟过来。');
