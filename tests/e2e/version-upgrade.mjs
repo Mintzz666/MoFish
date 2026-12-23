@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { createFakeSupabase, makeAccessToken } from '../fake-supabase/supabase-fake.mjs';
 import { startFakeServer } from '../fake-supabase/server.mjs';
 import { startPreviewServer } from '../../scripts/serve.mjs';
+import { rendererArgs } from '../helpers/chrome-renderer.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
@@ -309,7 +310,7 @@ async function launchChrome(chromePath, profileDir) {
   const args = [
     '--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--window-size=1440,1000', '--no-first-run', '--no-default-browser-check', '--mute-audio',
     '--disable-background-networking', '--disable-sync', '--disable-extensions', '--hide-scrollbars',
-    '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader',
+    ...rendererArgs(),
     '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding', '--remote-debugging-port=0',
     `--user-data-dir=${profileDir}`, 'about:blank'

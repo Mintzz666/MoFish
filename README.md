@@ -58,6 +58,7 @@ GitHub PR 和 main 推送会运行 `.github/workflows/ci.yml`：单元、SQL/真
 CI 用校验过的 ICU 60 包提供隔离兼容库，并开启 `MOFISH_REQUIRE_POSTGRES=1`，数据库启动失败会使检查失败。
 
 浏览器测试可通过 `MOFISH_CHROME_PATH` 指定 Chrome/Chromium；每轮使用独立临时 profile 和调试端口。
+测试默认用 CPU 画 3D，任何电脑都能跑。有独立显卡的 Windows 电脑可以在自己的环境里设 `MOFISH_TEST_RENDERER=gpu`，改用显卡给 CPU 减负；Mac、Linux 和 GitHub 自动检查不受影响。
 测试退出会关闭自己启动的浏览器与服务，默认清理临时产物；失败或传入 `--keep` 时保留截图/结果用于排查。
 只在受信任的隔离环境确有需要时设置 `MOFISH_CHROME_NO_SANDBOX=1`，不要用于日常浏览。
 

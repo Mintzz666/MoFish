@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createFakeSupabase, makeAccessToken } from '../fake-supabase/supabase-fake.mjs';
 import { startFakeServer } from '../fake-supabase/server.mjs';
 import { startPreviewServer } from '../../scripts/serve.mjs';
+import { rendererArgs, rendererLabel } from '../helpers/chrome-renderer.mjs';
 import { runGalleryRegression } from './gallery-regression.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -639,7 +640,7 @@ async function main() {
   console.log(`预览 ${preview.url} · 假后端 ${fakeServer.url} · _headers 规则 ${preview.rules.length} 条`);
 
   // 2) 每轮独立 profile 与由浏览器分配的端口，避免两轮测试互相删除文件或连接到旧进程。
-  chrome = spawn(CHROME, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--mute-audio', '--disable-gpu', '--hide-scrollbars', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader',
+  chrome = spawn(CHROME, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--mute-audio', '--hide-scrollbars', ...rendererArgs({ disableGpu: true }),
     ...(process.env.MOFISH_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     // 自动化下必须关掉后台节流，否则隐藏页面的 setTimeout（去抖写入）会被推迟到 3 秒以上，
     // 让「等待去抖窗口」的断言变成随机失败。
@@ -652,7 +653,7 @@ async function main() {
   });
   let spawnError;
   chrome.once('error', error => { spawnError = error; });
-  console.log(`本轮临时目录 ${RUN_DIR} · 测试 PID ${process.pid} · Chrome PID ${chrome.pid ?? '启动失败'}`);
+  console.log(`本轮临时目录 ${RUN_DIR} · 测试 PID ${process.pid} · Chrome PID ${chrome.pid ?? '启动失败'} · 渲染 ${rendererLabel()}`);
   let version = null;
   for (let i = 0; i < 40 && !version; i++) {
     if (spawnError) throw spawnError;
