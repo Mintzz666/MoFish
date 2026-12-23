@@ -1307,6 +1307,11 @@ const SHORTCUTS = {
 };
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || document.querySelector('dialog[open]') || contextMenu.isOpen) return;
+  // 先退最上面一层。不能顺手取消手里的造景、定点投喂或逗鱼。
+  if ($('more-settings').open) {
+    if (event.key === 'Escape') { event.preventDefault(); closeSettings(); }
+    return;
+  }
   if (event.target.closest?.('input:not([type="checkbox"]):not([type="range"]), textarea, select, [contenteditable="true"]')) return;
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
     if (editMode !== 'decor' || event.shiftKey) return; // Mac 上 ⇧⌘Z 是「重做」，不能当成又一次撤销
@@ -1322,7 +1327,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   const typing = event.target.closest?.('button, summary, input') && (event.key === ' ' || event.key === 'Enter');
-  if (typing || $('more-settings').open || event.repeat) return;
+  if (typing || event.repeat) return;
   if (event.key === ' ' && event.target !== canvas) { event.preventDefault(); if (editMode === 'view') feed(); return; }
   const run = SHORTCUTS[event.key.toLowerCase()];
   if (run) { event.preventDefault(); run(); }
@@ -1817,7 +1822,6 @@ $('aquarium').addEventListener('pointermove', event => { if (event.buttons || vi
 $('aquarium').addEventListener('keydown', markInteraction);
 
 document.addEventListener('pointerdown', event => { const menu=$('more-settings'); if(menu?.open && !menu.contains(event.target)) menu.open=false; });
-document.addEventListener('keydown', event => { if(event.key==='Escape' && $('more-settings')?.open && !document.querySelector('dialog[open]')) { $('more-settings').open=false; $('more-button').focus(); event.preventDefault(); } });
 document.addEventListener('fullscreenchange', applyRuntimeActivity);
 
 function reportBuild() { (navigator.serviceWorker?.controller || serviceWorkerRegistration?.active)?.postMessage({type:'MOFISH_BUILD_STATUS',entry:BUILD_ENTRY}); }

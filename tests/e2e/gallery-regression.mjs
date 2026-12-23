@@ -58,6 +58,12 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   const undo="document.querySelector('[data-decor-action=\"undo\"]')";
   const undoEmpty=await page.evaluate(undo+'.disabled');
   await addDecor(page,'rock','seiryu');
+  const inHand=await page.evaluate("window.__mofish.selectedDecor");
+  await page.click('#more-button');
+  await key('Escape');
+  check('布景中 Esc 只关闭更多，保留未放下的素材', Boolean(inHand) && await page.evaluate(`
+    !document.getElementById('more-settings').open && document.activeElement.id==='more-button'
+    && window.__mofish.editMode==='decor' && window.__mofish.selectedDecor===${JSON.stringify(inHand)}`));
   const rockSwitch=await page.evaluate(`(()=>{const chips=[...document.querySelectorAll('#decor-types [data-decor-type]')];const other=chips.find(c=>c.getAttribute('aria-pressed')==='false');if(!other)return null;const target=other.dataset.decorType;other.click();return {count:chips.length,target,actual:window.__mofish.state.decor.at(-1).type,pressed:document.querySelector('#decor-types [aria-pressed="true"]')?.dataset.decorType};})()`);
   check('布景中可直接切换同类造景款式且即时生效',Boolean(rockSwitch&&rockSwitch.count===5&&rockSwitch.actual===rockSwitch.target&&rockSwitch.pressed===rockSwitch.target),JSON.stringify(rockSwitch));
   await page.shot('gallery-decor.png');
