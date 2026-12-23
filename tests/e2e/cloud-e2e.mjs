@@ -91,6 +91,8 @@ async function connect(wsUrl, { pageDomains = true } = {}) {
       const b = await page.box(selector);
       if (!b) throw new Error('找不到元素: ' + selector);
       if (!b.w || !b.h) throw new Error('控件尚不可见，请先进入对应操作：' + selector);
+      // 和真实鼠标一样先移到位再按下：静静看时淡出的按钮要先被唤回，才点得到。
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: b.x, y: b.y });
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: b.x, y: b.y, button: 'left', clickCount: 1 });
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: b.x, y: b.y, button: 'left', clickCount: 1 });
       await sleep(320);

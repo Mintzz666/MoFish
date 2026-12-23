@@ -125,7 +125,7 @@ function sceneHarness(canvas) {
     captureFrame: () => scope.captureFrame(), resetCamera: () => scope.resetCamera() };
 }
 
-function view3dHarness() {
+function view3dHarness(options = {}) {
   const canvas = recordingCanvas();
   const queue = animationQueue();
   const scene = sceneHarness(canvas);
@@ -145,7 +145,7 @@ function view3dHarness() {
   // Keep the production function body intact; substitute only imported dependencies.
   const code = view3dSource.replace(/^import .*;\n/gm, '').replace('export function createView3D', 'function createView3D');
   vm.runInContext(code, scope);
-  const view = scope.createView3D({ canvas, quality: 'auto', onEat() { eats++; } });
+  const view = scope.createView3D({ canvas, quality: 'auto', onEat() { eats++; }, ...options });
   return { canvas, queue, scene, view, facade, get updates() { return updates; }, get eats() { return eats; } };
 }
 
@@ -267,6 +267,25 @@ test('actual 3D view rejects context loss even before disposal', () => {
   assert.equal(h.queue.pending, 0);
   assertChineseError(() => h.view.captureFrame(), /已中断/);
   assert.equal(h.scene.renderer.renders, 0);
+  h.view.dispose();
+});
+
+test('the wheel belongs to the page unless the user pinches, holds Ctrl/Cmd or watches quietly', () => {
+  let immersive = false, passed = 0;
+  const h = view3dHarness({ wheelZooms: () => immersive, onWheelPassed: () => { passed += 1; } });
+  const zooms = [];
+  h.facade.zoom = (factor) => zooms.push(factor);
+  const wheel = (event) => { let stopped = false; h.canvas.dispatch('wheel', { deltaY: 100, deltaMode: 0, ctrlKey: false, metaKey: false, ...event, preventDefault() { stopped = true; } }); return stopped; };
+  assert.equal(wheel({}), false, 'the page keeps scrolling');
+  assert.deepEqual([zooms.length, passed], [0, 1]);
+  assert.equal(wheel({ ctrlKey: true }), true);
+  assert.equal(wheel({ metaKey: true, deltaY: -100 }), true);
+  assert.ok(zooms[0] > 1 && zooms[1] < 1, 'away and closer');
+  wheel({ ctrlKey: true, deltaY: 2 });
+  assert.ok(zooms[2] > 1 && zooms[2] < 1.02, 'a trackpad pinch arrives in tiny steps and must not jump');
+  immersive = true;
+  assert.equal(wheel({}), true, 'nothing to scroll behind a full screen tank');
+  assert.ok(zooms.every((z) => z > 0.9 && z < 1.1));
   h.view.dispose();
 });
 

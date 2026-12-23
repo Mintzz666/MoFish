@@ -214,7 +214,7 @@ function disposeView() {
 /** 滚轮先让给页面；第一次在鱼缸上滚动时，说一声怎样拉近。 */
 let zoomHinted = false;
 function hintZoom() {
-  if (zoomHinted) return;
+  if (zoomHinted || feedPoint || editMode !== 'view') return;
   zoomHinted = true;
   showTip('按住 ' + (/Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl') + ' 滚动，或双指捏合，可以拉近看。');
 }
