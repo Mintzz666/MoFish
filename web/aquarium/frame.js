@@ -11,7 +11,7 @@ import { clamp, smoothstep } from './motion.js';
 const EDGE = 0.04;            // 左右各让出一点，玻璃边刚好落在窗口外
 const FLOOR = 0.07;           // 窗口下沿切在沙面上，不露出沙床剖面
 const EYE = 6.6;              // 眼睛离玻璃多远：离得远，透视就平缓
-const DEEPEST = 4.1, SHALLOWEST = 1.9;
+const SHALLOWEST = 0.9;       // 极扁的窗口仍给沙坡和鱼鳍留出空间
 const MAX_ZOOM = 3.4;
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -21,7 +21,8 @@ export function fitWindow(width, height, air = 52) {
   const tallest = 3.5 + 0.75 * (1 - smoothstep((aspect - 0.46) / 0.74)); // 竖屏给更高的一柱水
   const tall = Math.min(tallest, (TANK.width - EDGE * 2) / aspect);
   const wide = tall * aspect;
-  const level = clamp(FLOOR + tall * (1 - (air + 9) / h), SHALLOWEST, DEEPEST);
+  // tall 已限制了最大水深。常见的横屏和窄长窗口都按工具栏的实际高度确定水线。
+  const level = Math.max(SHALLOWEST, FLOOR + tall * (1 - (air + 9) / h));
   // 横屏一眼就是整缸；竖屏默认只看其中一段，可以一直缩到整缸都在画面里
   const minZoom = wide >= TANK.width - EDGE * 2 - 0.01 ? 1 : wide / (TANK.width + 0.5);
   return { width: wide, height: tall, floor: FLOOR, level, aspect, minZoom };

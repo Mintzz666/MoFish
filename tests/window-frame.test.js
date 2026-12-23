@@ -21,11 +21,25 @@ test('the water surface sits just below the toolbar in every window, and the gla
   for (const [width, height, air] of WINDOWS) {
     const fit = fitWindow(width, height, air);
     const pixels = (fit.floor + fit.height - fit.level) / fit.height * height;
-    if (fit.level > 1.91 && fit.level < 4.09) assert.ok(Math.abs(pixels - air - 9) < 0.01, `${width}×${height}: waterline at ${pixels.toFixed(1)}px`);
+    assert.ok(Math.abs(pixels - air - 9) < 0.01, `${width}×${height}: waterline at ${pixels.toFixed(1)}px`);
     assert.ok(fit.width <= TANK.width - 0.07, 'the window stays inside the tank');
     assert.ok(Math.abs(fit.width / fit.height - width / height) < 1e-9, 'nothing is stretched');
     if (width >= height * 1.4) assert.equal(fit.minZoom, 1, 'a landscape window already shows the whole tank');
     else if (width < height) assert.ok(fit.width / fit.minZoom > TANK.width, 'a phone can zoom out until the whole tank fits');
+  }
+});
+
+test('dragging a window through short landscape and tall portrait sizes keeps the surface aligned', () => {
+  const rig = createRig();
+  const sizes = [[390, 844, 52], [390, 1550, 52], [844, 320, 44], [1200, 376, 44],
+    [1280, 480, 44], [1920, 480, 44], [2560, 1000, 52], [1440, 900, 52]];
+  for (const [width, height, bar] of sizes) {
+    rig.resize(width, height, bar);
+    // 与两种画面真正处理窗口尺寸变化时的第一帧一致。
+    const frame = rig.step(0);
+    const y = (frame.top - frame.level) / (frame.top - frame.bottom) * height;
+    assert.ok(Math.abs(y - bar - 9) < 0.01, `${width}×${height}: waterline at ${y}px`);
+    assert.ok(Math.abs(frame.bottom - rig.fit.floor) < 1e-6);
   }
 });
 
