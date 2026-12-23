@@ -1671,6 +1671,8 @@ $('import-file').onchange = async (event) => {
     undoStack.clear();
     applyState(next);
     const persisted = save();
+    // 本页写入不会收到 storage 事件，导入后立即显示刚保留的原件。
+    if (!engine.isCloud && $('storage-dialog').open) refreshRescue();
     toast(persisted ? '鱼缸已搬过来，小鱼也都在。' : '已导入，但无法自动保存，请保留导出的存档。');
   } catch {
     toast('这份存档无法读取，请选择 MoFish 导出的 JSON 文件。');

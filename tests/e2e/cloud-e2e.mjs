@@ -740,6 +740,25 @@ async function main() {
     await broken.click('#persistence-open');
     check('提醒里的按钮直接打开存档与恢复',await broken.evaluate("document.getElementById('storage-dialog').open&&document.getElementById('original-save').getClientRects().length>0"));
     await broken.shot('guest-rescue.png');
+    const repaired = await broken.evaluate(`(async () => {
+      const input = document.getElementById('import-file');
+      const state = window.__mofish.state;
+      state.fish[0].name = '恢复测试';
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([JSON.stringify(state)], 'healthy.json', {type:'application/json'}));
+      input.files = transfer.files;
+      const confirm = window.confirm;
+      window.confirm = () => true;
+      try { await input.onchange({target:input}); } finally { window.confirm = confirm; }
+      const backups = Object.keys(localStorage).filter(k => k.startsWith('mofish.guest.recovery.'));
+      return {
+        loaded: window.__mofish.state.fish[0].name === '恢复测试',
+        original: backups.length === 1 && localStorage.getItem(backups[0]),
+        visible: document.getElementById('storage-dialog').open && document.getElementById('original-save').hidden
+          && document.querySelector('#guest-copies button:not(.danger)')?.getClientRects().length > 0
+      };
+    })()`);
+    check('导入后立刻看到备份，原来的损坏存档逐字保留', repaired.loaded && repaired.original === badSave && repaired.visible);
     const denied=await newContextPage(browserWs,'denied');
     await denied.send('Page.addScriptToEvaluateOnNewDocument',{source:"Object.defineProperty(window,'localStorage',{get(){throw Error('denied')}})"});
     await denied.goto(file);
