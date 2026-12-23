@@ -671,7 +671,7 @@ async function main() {
   const lazy3dAssets = assetManifest.lazy.filter(name => /\.js$/i.test(name)
     && readFileSync(path.join(repo, 'dist', name), 'utf8').includes('WebGLRenderer'));
   check('构建清单可识别延迟加载的 3D 资源', lazy3dAssets.length > 0, lazy3dAssets.join(', ') || '未识别到 WebGLRenderer chunk');
-  preview = await startPreviewServer({ dir: 'dist', port: 0, allowConnect: [fakeServer.url] });
+  preview = await startPreviewServer({ dir: 'dist', port: 0, allowConnect: [fakeServer.url], redirectIndex: true });
   console.log(`预览 ${preview.url} · 假后端 ${fakeServer.url} · _headers 规则 ${preview.rules.length} 条`);
 
   // 2) 每轮独立 profile 与由浏览器分配的端口，避免两轮测试互相删除文件或连接到旧进程。

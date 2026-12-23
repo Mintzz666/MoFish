@@ -832,7 +832,10 @@ async function main() {
     );
     report.baseBuildId = manifest.buildId;
     const workerBuild = readBuildFromWorker(baseWorkerText).manifest;
-    preview = await startPreviewServer({ dir: upgradeDir, port: 0, allowConnect: [fakeServer.url] });
+    preview = await startPreviewServer({ dir: upgradeDir, port: 0, allowConnect: [fakeServer.url], redirectIndex: true });
+    const index = await fetch(`${preview.url}/index.html`, { redirect: 'manual' });
+    check('模拟线上首页从 index.html 跳转到根路径',
+      index.status === 307 && index.headers.get('location') === '/');
     const lazyAssetChecks = await Promise.all(workerBuild.lazy.map(async file => {
       const response = await fetch(new URL(file, `${preview.url}/`));
       const bytes = Buffer.from(await response.arrayBuffer());
@@ -855,18 +858,30 @@ async function main() {
     await primeTabPreferences(tabA, preview, upgradeDir, { renderer: '2d', quality: 'low' });
     await tabA.goto(`${preview.url}/`);
     await waitFor(tabA, 'window.__mofish?.renderer === "2d"');
-    await activatePage(browserRun.browser, tabB);
-    await tabB.goto(`${preview.url}/`);
-    await waitFor(tabB, 'window.__mofish?.renderer === "2d"');
-    await activatePage(browserRun.browser, tabA);
     await waitFor(tabA, `(async()=>{
       const registration=await navigator.serviceWorker.ready;
       return Boolean(registration.active && navigator.serviceWorker.controller);
     })()`, { timeoutMs: 45000 });
+    const baseCache = `mofish-static-${manifest.buildId}`;
+    // 浏览器拒绝把带跳转历史的响应直接用于页面导航。既核对缓存，也要真的刷新。
+    const home = await tabA.evaluate(`(async () => {
+      const cache = await caches.open(${JSON.stringify(baseCache)});
+      const response = await cache.match('./index.html');
+      return { status: response.status, redirected: response.redirected,
+        type: response.headers.get('content-type'), policy: response.headers.get('content-security-policy') };
+    })()`);
+    const served = await fetch(`${preview.url}/`, { method: 'HEAD' });
+    check('首页缓存保留 HTML 和安全策略，清除跳转记录',
+      home.status === 200 && !home.redirected && home.type?.startsWith('text/html')
+        && home.policy && home.policy === served.headers.get('content-security-policy'), JSON.stringify(home));
+
+    await activatePage(browserRun.browser, tabB);
+    await tabB.goto(`${preview.url}/`);
+    await waitFor(tabB, 'window.__mofish?.renderer === "2d"');
+    await activatePage(browserRun.browser, tabA);
     await waitFor(tabB, 'Boolean(navigator.serviceWorker.controller)', { timeoutMs: 45000 });
 
     const installed = await cacheSnapshot(tabA);
-    const baseCache = `mofish-static-${manifest.buildId}`;
     check('V0.3 首装创建与清单匹配的真实 CacheStorage',
       installed.names.includes(baseCache), installed.names.join(', '));
     const initialCacheUrls = installed.entries.filter(item => item.cache === baseCache).map(item => item.url);
@@ -874,6 +889,11 @@ async function main() {
       manifest.shell.every(file => initialCacheUrls.includes(new URL(file, preview.url + '/').href))
         && manifest.lazy.every(file => !initialCacheUrls.includes(new URL(file, preview.url + '/').href)));
 
+    await tabA.reload();
+    check('联网刷新由当前构建控制并实际绘制新页面',
+      await waitFor(tabA, `navigator.serviceWorker.controller && window.__mofish?.renderer === '2d'
+        && window.__mofish.performanceInfo?.frames > 0
+        && window.__mofish.sourceSha === ${JSON.stringify(manifest.sourceSha)}`));
     await tabA.setOffline(true);
     await waitFor(tabA, 'navigator.onLine === false');
     await tabA.reload();

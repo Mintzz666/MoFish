@@ -20,7 +20,13 @@ async function cacheAsset(cache, file) {
   const cached = await cache.match(assetUrl(file));
   const response = cached || await fetch(new Request(assetUrl(file), {cache:'reload'}));
   await verifyAsset(file,response);
-  if (!cached) await cache.put(assetUrl(file), response);
+  // 静态站点可能把 /index.html 跳转到 /。浏览器拒绝把带跳转历史的响应
+  // 用于页面导航。只重建已校验的首页响应，保留正文、状态和所有响应头。
+  if (file === 'index.html' && response.redirected) {
+    await cache.put(assetUrl(file), new Response(response.body, response));
+  } else if (!cached) {
+    await cache.put(assetUrl(file), response);
+  }
 }
 
 self.addEventListener('install', event => event.waitUntil((async () => {

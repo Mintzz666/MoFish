@@ -73,7 +73,7 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
-export async function startPreviewServer({ dir = 'dist', port = 5173, allowConnect = [], headers = true, host = '127.0.0.1' } = {}) {
+export async function startPreviewServer({ dir = 'dist', port = 5173, allowConnect = [], headers = true, host = '127.0.0.1', redirectIndex = false } = {}) {
   const root = path.resolve(dir);
   let rules = [];
   if (headers) {
@@ -83,6 +83,11 @@ export async function startPreviewServer({ dir = 'dist', port = 5173, allowConne
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${host}:${port}`);
+      // 升级测试复现线上静态站点的规范地址。普通预览仍直接提供文件。
+      if (redirectIndex && url.pathname === '/index.html') {
+        res.writeHead(307, { Location: '/' + url.search }).end();
+        return;
+      }
       let pathname = decodeURIComponent(url.pathname);
       if (pathname.endsWith('/')) pathname += 'index.html';
 
