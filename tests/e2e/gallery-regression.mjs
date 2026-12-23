@@ -1,6 +1,7 @@
 // Real browser checks for the user-facing gallery redesign; isolated generated aquarium only.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { photoContent } from '../helpers/photo-content.mjs';
 
 export async function runGalleryRegression({ page, browserWs, runDir, check, setRenderer: setRendererOriginal, setNight: setNightOriginal, waitFor, settle, openList, enterDecor, addDecor }) {
   const visible = id => `(()=>{const e=document.getElementById(${JSON.stringify(id)}),r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden';})()`;
@@ -151,7 +152,24 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   async function photo(label,{download=false}={}) {
     const before=await page.evaluate(`JSON.stringify(window.__mofish.state)`);
     await page.click('#take-photo');const ready=await waitFor(page,`(()=>{const img=document.getElementById('photo-preview');return document.getElementById('photo-dialog').open&&img.complete&&img.naturalWidth>0&&document.getElementById('photo-download').getAttribute('aria-disabled')==='false';})()`);
-    const sample=await page.evaluate(`(async()=>{const img=document.getElementById('photo-preview');if(!img.src)return {};const blob=window.__galleryLastBlob,bytes=new Uint8Array(await blob.arrayBuffer());const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);const p=ctx.getImageData(0,0,canvas.width,canvas.height).data;let lo=255,hi=0;const colors=new Set();for(let y=Math.round(canvas.height*.12);y<canvas.height*.72;y+=Math.max(1,Math.round(canvas.height/30))){for(let x=Math.round(canvas.width*.12);x<canvas.width*.88;x+=Math.max(1,Math.round(canvas.width/30))){const i=(y*canvas.width+x)*4;lo=Math.min(lo,p[i]);hi=Math.max(hi,p[i]);colors.add(p[i]+','+p[i+1]+','+p[i+2]);}}const inset=Math.max(12,Math.round(canvas.width/1.044*.022)),pictureWidth=canvas.width-inset*2,pictureHeight=canvas.height-inset*2-Math.max(64,Math.round(pictureWidth*.065)),viewRect=document.getElementById('tank').getBoundingClientRect();return {width:canvas.width,height:canvas.height,capturedAspect:pictureWidth/pictureHeight,viewAspect:viewRect.width/(viewRect.height-document.getElementById('toolbar').offsetHeight+8),bytes:blob.size,type:blob.type,signature:[...bytes.slice(0,8)],range:hi-lo,contentColors:colors.size,live:window.__galleryURLLive.size,visible:getComputedStyle(document.getElementById('photo-dialog')).visibility};})()`);
+    const sample=await page.evaluate(`(async()=>{
+      const img=document.getElementById('photo-preview');
+      if(!img.src)return {};
+      const blob=window.__galleryLastBlob,bytes=new Uint8Array(await blob.arrayBuffer());
+      const canvas=document.createElement('canvas');
+      const width=canvas.width=img.naturalWidth, height=canvas.height=img.naturalHeight;
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(img,0,0);
+      const pixels=ctx.getImageData(0,0,width,height).data;
+      const content=(${photoContent})(pixels,width,height);
+      const inset=Math.max(12,Math.round(width/1.044*.022)),pictureWidth=width-inset*2;
+      const pictureHeight=height-inset*2-Math.max(64,Math.round(pictureWidth*.065));
+      const viewRect=document.getElementById('tank').getBoundingClientRect();
+      return {width,height,capturedAspect:pictureWidth/pictureHeight,
+        viewAspect:viewRect.width/(viewRect.height-document.getElementById('toolbar').offsetHeight+8),
+        bytes:blob.size,type:blob.type,signature:[...bytes.slice(0,8)],...content,
+        live:window.__galleryURLLive.size,visible:getComputedStyle(document.getElementById('photo-dialog')).visibility};
+    })()`);
     check(`${label} 真实非空PNG预览且尺寸受限`,Boolean(ready)&&sample.type==='image/png'&&sample.bytes>10000&&sample.width<=1600&&sample.height<=1400&&sample.range>40&&sample.contentColors>16&&Math.abs(sample.capturedAspect-sample.viewAspect)<.03&&sample.signature?.join(',')==='137,80,78,71,13,10,26,10'&&sample.visible==='visible',JSON.stringify(sample));
     const after=await page.evaluate(`JSON.stringify(window.__mofish.state)`);
     check(`${label} 留影不改鱼缸、成长、投食或夜间`,before===after,before===after?'':JSON.stringify({before:JSON.parse(before),after:JSON.parse(after)}));
