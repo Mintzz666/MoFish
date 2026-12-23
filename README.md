@@ -95,7 +95,7 @@ ChatGPT 登录）+ Supabase Auth + Supabase Postgres（RLS + revision 条件更�
 3. **阶段 B**：体素3D鱼缸、四阶段成长、持久造景及2D降级，已独立部署，待用户真机接受。
 4. **阶段 C**：定向邀请、主人/编辑/观看权限、操作合并/冲突备份和实时版本通知，已实施并通过真实QA检查、独立部署，待用户验收。
 
-[MoFish C](https://mofish-phase-c.tibo-reset-notifier.workers.dev/) 是阶段 C 的历史测试入口。记录见 [C 验收记录](docs/PHASE-C-ACCEPTANCE.md) 和 [集中清单](docs/PHASE-C-DEVICE-ACCEPTANCE.md)。GitHub 发版与站点部署分开执行，本轮没有更新线上站点。
+[MoFish C](https://mofish-phase-c.tibo-reset-notifier.workers.dev/) 是阶段 C 的历史测试入口。记录见 [C 验收记录](docs/PHASE-C-ACCEPTANCE.md) 和 [集中清单](docs/PHASE-C-DEVICE-ACCEPTANCE.md)。GitHub 发版与站点上线分别授权，结果见 [PR #2](https://github.com/Mintzz666/MoFish/pull/2)。
 
 阶段划分与验收标准以 [`docs/ROADMAP.md`](docs/ROADMAP.md) 为准。
 
@@ -126,6 +126,6 @@ npm run release -- --message "当前版本的简短说明"
 npm run release -- --version 0.2.0 --message "新增功能说明"
 ```
 
-默认从 package.json 的版本开始，已有同名远端标签时按补丁号递增。Hook 要求工作区干净、测试和构建通过、远端 main 没有未整合变更。它会原子推送 main 与带说明的版本标签。失败时保留本地提交及标签供重试，不强制推送。版本入口是 GitHub Tags，此流程不创建 GitHub Release 页面。站点上线需单独授权。
+默认从 package.json 的版本开始，已有同名远端标签时按补丁号递增。Hook 要求工作区干净、测试和构建通过、远端 main 没有未整合变更。它会原子推送 main 与带说明的版本标签。失败时保留本地提交及标签供重试，不强制推送。版本入口是 GitHub Tags，此流程不创建 GitHub Release 页面。现有站点连接了 [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/build-branches/)，推送主干可能同时更新线上入口。站点上线需单独授权，请在运行正式发布命令前核对。
 
 运行要求：已安装 Git/Node/Python（预览用），配置 origin 及有效的 GitHub 写入凭据；正式发布需要 Git 提交身份。脚本不保存任何凭据。
