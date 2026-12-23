@@ -519,14 +519,15 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   function renderTiles(items, make, discard, { width = 264, height = 212 } = {}) {
     if (disposed || !items.length || canvas.width < width || canvas.height < height) return {};
     const studio = new THREE.Scene(), lens = new THREE.PerspectiveCamera(16, width / height, 0.1, 60);
-    const wash = document.createElement('canvas');
-    wash.width = 4; wash.height = 128;
-    const brush = wash.getContext('2d'), shade = brush.createLinearGradient(0, 0, 0, 128);
-    shade.addColorStop(0, '#eef8f8'); shade.addColorStop(1, '#c6e2e6');
-    brush.fillStyle = shade; brush.fillRect(0, 0, 4, 128);
-    const paper = new THREE.CanvasTexture(wash);
-    paper.colorSpace = THREE.SRGBColorSpace;
-    studio.background = paper;
+    // 底子是一片浅水色。自己铺一块、用完就释放；交给 scene.background 的话，渲染器会一直留着它。
+    const paper = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      vertexShader: 'varying float vUp; void main() { vUp = uv.y; gl_Position = vec4( position.xy, 1.0, 1.0 ); }',
+      fragmentShader: 'varying float vUp; void main() { gl_FragColor = vec4( mix( vec3( 0.776, 0.886, 0.902 ), vec3( 0.933, 0.973, 0.973 ), vUp ), 1.0 ); }',
+      depthTest: false, depthWrite: false
+    }));
+    paper.frustumCulled = false;
+    paper.renderOrder = -1;
+    studio.add(paper);
     const sun = new THREE.DirectionalLight('#fff6e6', 2.8), side = new THREE.DirectionalLight('#dfeef2', 0.8);
     sun.position.set(-2.4, 5, 3.6); side.position.set(3, 1.5, 3);
     studio.add(sun, side, new THREE.HemisphereLight('#f6fcfd', '#c8c0b0', 1.7));
@@ -561,7 +562,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
       renderer.setViewport(0, 0, rendererWidth, rendererHeight);
       renderer.shadowMap.enabled = shadows;
       renderer.toneMappingExposure = exposure;
-      paper.dispose(); clear.dispose();
+      paper.geometry.dispose(); paper.material.dispose(); clear.dispose();
       renderer.render(scene, camera);
     }
     return images;
