@@ -643,6 +643,8 @@ async function main() {
     stdio: 'pipe'
   });
   const assetManifest = JSON.parse(readFileSync(path.join(repo, 'dist/asset-manifest.json'), 'utf8'));
+  const expectedVersion = JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')).version;
+  const expectedLabel = `V${expectedVersion.replace(/\.0$/, '')} 测试版`;
   const lazy3dAssets = assetManifest.lazy.filter(name => /\.js$/i.test(name)
     && readFileSync(path.join(repo, 'dist', name), 'utf8').includes('WebGLRenderer'));
   check('构建清单可识别延迟加载的 3D 资源', lazy3dAssets.length > 0, lazy3dAssets.join(', ') || '未识别到 WebGLRenderer chunk');
@@ -755,7 +757,7 @@ async function main() {
     && lazy3dAssets.some(asset => e.params.request.url.endsWith('/' + asset)));
   check('新建 2D 会话不会请求延迟 3D 文件', lazy3dAssets.length > 0 && initial3dRequests.length === 0,
     initial3dRequests.map(e => e.params.request.url).join(', ') || `监测 ${lazy3dAssets.length} 个 3D 资源`);
-  check('顶栏显示 V0.3 测试版', (await deviceA.evaluate(`document.getElementById('app-version').textContent.trim()`)).includes('V0.3'));
+  check(`顶栏显示 ${expectedLabel}`, await deviceA.evaluate(`document.getElementById('app-version').textContent.trim()`) === expectedLabel);
 
   if (process.env.MOFISH_E2E_DIALOG_ESCAPE_ONLY === '1') {
     await deviceA.click('#more-button');
@@ -1391,7 +1393,7 @@ async function main() {
   await sleep(400);
   check('阶段 B：存档为 v2', (await devicePhaseB.evaluate('window.__mofish?.version')) === 2);
   check('阶段 B：持久鱼缸存档仍为版本 2', (await devicePhaseB.evaluate(`JSON.parse(localStorage.getItem('mofish.v1')).version`)) === 2);
-  check('阶段 B：顶栏显示 V0.3 测试版', (await devicePhaseB.evaluate(`document.getElementById('app-version').textContent.trim()`)).includes('V0.3'));
+  check(`阶段 B：顶栏显示 ${expectedLabel}`, await devicePhaseB.evaluate(`document.getElementById('app-version').textContent.trim()`) === expectedLabel);
   check('默认是观赏：布景工具收着，宽屏上小鱼列表在旁边', await devicePhaseB.evaluate(`window.__mofish.editMode === 'view' && document.getElementById('mode-decor').getAttribute('aria-pressed') === 'false' && document.getElementById('decor-float').hidden && window.__mofish.panel === 'list'`));
   check('阶段 B：默认使用 3D 渲染', (await devicePhaseB.evaluate('window.__mofish?.renderer')) === '3d');
   await assertWaterDoesNotFeed(devicePhaseB, '3D');

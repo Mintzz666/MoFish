@@ -716,7 +716,8 @@ globalThis.__MOFISH_CONFIG__ = ${JSON.stringify({ supabaseUrl: fakeServer.url, s
       waitingCache.names.join(', '));
 
     await page.reload();
-    await waitFor(page, 'window.__mofish?.appVersion === "0.3.0"', { timeoutMs: 60000 });
+    const onTargetVersion = `window.__mofish?.appVersion === ${JSON.stringify(manifest.version)}`;
+    await waitFor(page, onTargetVersion, { timeoutMs: 60000 });
     await waitFor(page, 'document.getElementById("update-banner")?.hidden === false', { timeoutMs: 60000 });
     const preActivation = await page.evaluate(`({waiting:Boolean(navigator.serviceWorker.controller),
       bannerHidden:document.getElementById('update-banner')?.hidden,
@@ -726,7 +727,7 @@ globalThis.__MOFISH_CONFIG__ = ${JSON.stringify({ supabaseUrl: fakeServer.url, s
       /正在核对|另一构建/.test(preActivation.offlineStatus || ''), preActivation.offlineStatus || '');
 
     await page.click('#update-button');
-    await waitFor(page, 'window.__mofish?.appVersion === "0.3.0" && navigator.serviceWorker.controller', { timeoutMs: 60000 });
+    await waitFor(page, `${onTargetVersion} && navigator.serviceWorker.controller`, { timeoutMs: 60000 });
     await waitFor(page, `document.getElementById('offline-status')?.textContent.includes('当前版本的离线 2D 资源已就绪')`, { timeoutMs: 45000 });
     check('接受 V0.3 更新后当前 worker 确认 shell 就绪',
       await currentWorkerBuildId(page) === manifest.buildId, manifest.buildId);
@@ -734,7 +735,7 @@ globalThis.__MOFISH_CONFIG__ = ${JSON.stringify({ supabaseUrl: fakeServer.url, s
     await page.setOffline(true);
     await waitFor(page, 'navigator.onLine === false');
     await page.reload();
-    await waitFor(page, 'window.__mofish?.appVersion === "0.3.0" && window.__mofish?.renderer === "2d"', { timeoutMs: 60000 });
+    await waitFor(page, `${onTargetVersion} && window.__mofish?.renderer === "2d"`, { timeoutMs: 60000 });
     await waitFor(page, `document.getElementById('offline-status')?.textContent.includes('当前版本的离线 2D 资源已就绪')`, { timeoutMs: 45000 });
     check('legacy v3 -> V0.3 更新后的页面可离线重载', true);
 

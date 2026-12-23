@@ -42,7 +42,9 @@ test('versioned shell excludes Three.js, pairs hashed entry/styles, and validate
   build(dist);
   const read = name => readFileSync(path.join(dist, name), 'utf8');
   const m = JSON.parse(read('asset-manifest.json'));
-  assert.equal(m.version, '0.3.0');
+  const expectedVersion = JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')).version;
+  assert.match(expectedVersion, /^0\.3\.\d+$/);
+  assert.equal(m.version, expectedVersion);
   assert.match(m.buildId, /^[a-f\d]{16}$/);
   assert.match(m.sourceSha, /^[a-f\d]{40}$/);
   assert.ok(read('index.html').includes(`src="${m.entry}"`));
