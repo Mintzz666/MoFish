@@ -49,7 +49,7 @@ import { createCollaborationRouter } from './cloud/collaboration-router.js';
 import { createSharingUI } from './ui/sharing.js';
 
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = typeof __MOFISH_VERSION__ === 'string' ? __MOFISH_VERSION__ : '0.3.0';
+const APP_VERSION = typeof __MOFISH_VERSION__ === 'string' ? __MOFISH_VERSION__ : '0.3.1';
 const SOURCE_SHA = typeof __MOFISH_SOURCE_SHA__ === 'string' ? __MOFISH_SOURCE_SHA__ : 'development';
 const BUILD_ENTRY = import.meta.url;
 const bootAt = typeof performance !== 'undefined' ? performance.now() : 0;
