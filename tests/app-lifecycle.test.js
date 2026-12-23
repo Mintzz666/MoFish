@@ -193,6 +193,7 @@ test('fish context menu leaves quiet observation before focusing the inline rena
     canEditAquarium: () => true, editMode: 'view', lampOff: () => false,
     contextMenu: { open(x, y, choices) { items = choices; } },
     observationUI: { active: true, setActive(value) { this.active = value; steps.push(['observe', value]); } },
+    followFish(value) { steps.push(['follow', value]); },
     selectFish(value) { steps.push(['open', value]); },
     openFishDialog(value) { steps.push(['rename', value]); }
   });
@@ -201,6 +202,15 @@ test('fish context menu leaves quiet observation before focusing the inline rena
   assert.deepEqual(steps, [], 'opening the menu alone keeps the current view');
   items.find(item => item.label === '改名').run();
   assert.deepEqual(steps, [['observe', false], ['open', id], ['rename', id]]);
+  steps.length = 0;
+  context.observationUI.active = true;
+  context.openContextMenu({ kind: 'fish', id, x: 40, y: 100 });
+  items.find(item => item.label === '跟着它').run();
+  assert.deepEqual(steps, [['follow', id]], 'following keeps the controls tucked away');
+  steps.length = 0;
+  context.openContextMenu({ kind: 'fish', id, x: 40, y: 100 });
+  items.find(item => item.label === '看看' + state.fish[0].name).run();
+  assert.deepEqual(steps, [['observe', false], ['open', id]], 'the explicit details action must reveal the panel');
 });
 
 function renameHarness({ canEdit = true } = {}) {

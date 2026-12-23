@@ -503,7 +503,16 @@ function openContextMenu({ kind, id, u, v, x, y }) {
     contextMenu.open(x, y, items);
     return;
   }
-  if (fish) items.push({ label: `看看${fish.name}`, run: () => selectFish(id) }, { label: '跟着它', run: () => followFish(id) }, { label: '改名', disabled: !editable, run: () => { observationUI.setActive(false); selectFish(id); openFishDialog(id); } }, '-');
+  if (fish) {
+    // 静静看时直接点鱼只切换跟随对象，明确选「看看」或「改名」才打开近况。
+    const inspect = () => { observationUI.setActive(false); selectFish(id); };
+    items.push(
+      { label: `看看${fish.name}`, run: inspect },
+      { label: '跟着它', run: () => followFish(id) },
+      { label: '改名', disabled: !editable, run: () => { inspect(); openFishDialog(id); } },
+      '-'
+    );
+  }
   if (decor) items.push({ label: '调整它', disabled: !editable || viewMode === '2d', run: () => selectDecor(id) }, '-');
   items.push(
     { label: '在这里喂食', disabled: !editable, run: () => view?.feedAt?.(u, v) },
