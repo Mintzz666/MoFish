@@ -943,7 +943,7 @@ export function createView2D({
   start();
 
   return {
-    setState, setNight, setBackdrop, resize, feedRandom, spawnFood, captureFrame, greetFish, welcome,
+    setState, setNight, setBackdrop, resize, feedRandom, spawnFood, captureFrame, greetFish, celebrate: greetFish, welcome,
     feedAt(u,v){ if(spawnFood(W*u,H*Math.min(.64,v),6))onFeed({source:'point'}); },
     get captureReady() { return !disposed && !contextLost && hasRenderedFrame && canvas.width === frameWidth && canvas.height === frameHeight; },
     get lightingMix() { return nightMix; },

@@ -4,7 +4,7 @@ export function createObservationUI({ doc = document, win = window, canEnter = (
   const column = stage.closest('.scene-column');
   const label = button.querySelector('.button-label') || button;
   let previousHeight = '';
-  const allowed = new Set(['focus-view', 'take-photo', 'fullscreen', 'lens']);
+  const allowed = new Set(['focus-view', 'take-photo', 'fullscreen', 'lens', 'night', 'sound']);
   const ledger = new Map();
   let active = false, previousFocus = null, scroll = { x: 0, y: 0 };
   function quiet(node) {

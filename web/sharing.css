@@ -43,7 +43,7 @@
 .sharing-eyebrow {
   margin: 0 0 0.35rem;
   color: var(--sharing-muted);
-  font-size: 0.66rem;
+  font-size: .75rem;
   font-weight: 650;
   letter-spacing: 0.16em;
 }
@@ -90,7 +90,7 @@
   margin: 0.7rem 0;
   padding: 0.7rem 0.85rem;
   border-radius: 13px;
-  font-size: 0.83rem;
+  font-size: .86rem;
 }
 
 .sharing-notice { background: #e8f4ec; color: #285c49; }
@@ -110,7 +110,7 @@
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--sharing-muted);
-  font-size: 0.77rem;
+  font-size: .84rem;
 }
 
 .sharing-section,
@@ -139,7 +139,7 @@
 .sharing-note {
   margin: 0.28rem 0 0;
   color: var(--sharing-muted);
-  font-size: 0.78rem;
+  font-size: .84rem;
   line-height: 1.55;
 }
 
@@ -155,7 +155,7 @@
   border-radius: 12px;
   color: var(--sharing-muted);
   background: #f5f6f0;
-  font-size: 0.82rem;
+  font-size: .85rem;
 }
 
 .sharing-room-list,
@@ -209,7 +209,7 @@
   border-radius: 999px;
   color: #45695b;
   background: #eff3ec;
-  font-size: 0.68rem;
+  font-size: .78rem;
   white-space: nowrap;
 }
 
@@ -221,7 +221,7 @@
   border-radius: 999px;
   color: #416858;
   background: #eaf3e9;
-  font-size: 0.69rem;
+  font-size: .78rem;
   font-weight: 650;
   white-space: nowrap;
 }
@@ -236,14 +236,14 @@
   margin-top: 0.65rem;
 }
 
-.sharing-muted-label { color: var(--sharing-muted); font-size: 0.76rem; }
+.sharing-muted-label { color: var(--sharing-muted); font-size: .84rem; }
 .sharing-viewer-note {
   margin: 0.7rem 0 0;
   padding: 0.7rem 0.8rem;
   border-radius: 12px;
   color: #315f52;
   background: #e5f2e9;
-  font-size: 0.82rem;
+  font-size: .85rem;
   font-weight: 550;
 }
 
@@ -262,7 +262,7 @@
 .sharing-invite-expiry {
   width: 100%;
   color: var(--sharing-muted);
-  font-size: 0.71rem;
+  font-size: .81rem;
 }
 
 .sharing-invite-fields {
@@ -273,7 +273,7 @@
 }
 
 .sharing-field { display: grid; gap: 0.3rem; min-width: 0; }
-.sharing-label { color: var(--sharing-muted); font-size: 0.73rem; font-weight: 600; }
+.sharing-label { color: var(--sharing-muted); font-size: .81rem; font-weight: 600; }
 
 .sharing-input,
 .sharing-select {
@@ -287,7 +287,7 @@
   color: var(--sharing-ink);
   background: #fffefa;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: .85rem;
 }
 
 .sharing-input:focus,
@@ -309,7 +309,7 @@
   color: var(--sharing-ink);
   background: #fffefa;
   font: inherit;
-  font-size: 0.78rem;
+  font-size: .84rem;
   font-weight: 600;
   line-height: 1.2;
   text-align: center;

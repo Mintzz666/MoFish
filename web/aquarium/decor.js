@@ -910,6 +910,13 @@ const STONE = `
     float b = texture2D(uWaterTex, vMofishLocal.zy * 3.4 - vMofishLocal.x * 0.91).g;
     diffuseColor.rgb *= 0.62 + 0.42 * a + 0.36 * b;
   }`;
+// 苔藓的绒感：更细更密的明暗，边缘发亮
+const FUZZ = `
+  {
+    float a = texture2D(uWaterTex, vMofishLocal.xy * 4.2 + vMofishLocal.z * 2.3).g;
+    float b = texture2D(uWaterTex, vMofishLocal.zy * 9.1 - vMofishLocal.x * 3.7).g;
+    diffuseColor.rgb *= 0.34 + 0.72 * a + 0.66 * b;
+  }`;
 const BARK = `
   {
     float a = texture2D(uWaterTex, vec2(vMofishLocal.x + vMofishLocal.z, vMofishLocal.y) * vec2(1.6, 0.5)).g;
@@ -938,9 +945,9 @@ export function makeDecorMaterial(appearance, { sway = false, water = null } = {
   } : null;
   mat.userData.uniforms = uniforms;
   return submerge(mat, water, {
-    key: `${appearance.kind}${sway ? '-sway' : ''}`, uniforms,
+    key: `${appearance.shape === 'moss' ? 'moss' : appearance.kind}${sway ? '-sway' : ''}`, uniforms,
     vertexPars: sway ? SWAY_PARS : '', vertexMain: sway ? swayMain(isPlant) : '',
-    albedo: water ? (isRock ? STONE : isPlant ? '' : BARK) : '', leaf: isPlant ? 0.9 : 0
+    albedo: water ? (isRock ? STONE : appearance.shape === 'moss' ? FUZZ : isPlant ? '' : BARK) : '', leaf: isPlant && appearance.shape !== 'moss' ? 0.9 : 0
   });
 }
 

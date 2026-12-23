@@ -390,8 +390,8 @@ export function createView3D({
         const material = node.group.userData.material;
         node.selectionEmissive = material.emissive.clone();
         node.selectionIntensity = material.emissiveIntensity;
-        material.emissive.set('#ffcf63');
-        material.emissiveIntensity = 0.3;
+        material.emissive.set('#8c6b2c');
+        material.emissiveIntensity = 0.65;
       }
     }
     if (!node) {
@@ -402,7 +402,9 @@ export function createView3D({
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     const box = geometry.boundingBox;
     const radius = Math.hypot(Math.max(Math.abs(box.min.x), Math.abs(box.max.x)), Math.max(Math.abs(box.min.z), Math.abs(box.max.z))) * node.group.scale.x + 0.05;
-    layoutSelectionRing(node.group.position.x, node.group.position.z, clamp(radius, 0.16, 0.95));
+    // 水草的叶子会向外弯很多：圈住根部即可，不必把整片叶幅都圈进去
+    const base = node.item.kind === 'plant' ? radius * 0.52 : node.item.kind === 'wood' ? radius * 0.72 : radius * 0.86;
+    layoutSelectionRing(node.group.position.x, node.group.position.z, clamp(base, 0.16, 0.8));
     selectionRing.visible = true;
   }
 
@@ -604,6 +606,15 @@ export function createView3D({
       greetFish(swimmer.id, { ripple: false });
       if (i === 0 || swimmer.traits.curiosity > 0.45) beckon(swimmer, point, 2 + swimmer.traits.curiosity * 1.6);
     });
+  }
+
+  /** 长大或纪念日：绕身一串细泡，再摆摆尾巴。 */
+  function celebrate(id) {
+    const agent = agents.get(id);
+    if (!agent) return false;
+    const { swimmer: a } = agent;
+    for (let i = 0; i < 5; i += 1) scene3d.addBubbles?.(a.x + (Math.random() - 0.5) * a.size, a.y - a.size * 0.2, a.z + (Math.random() - 0.5) * 0.2, 2, 0.12);
+    return greetFish(id);
   }
 
   /** 你回来了：最熟的几条鱼陆续游到玻璃前看看你。 */
@@ -984,7 +995,7 @@ export function createView3D({
   canvas.addEventListener('webglcontextlost', onContextLost, { signal: listenerController.signal });
 
   return {
-    setState, setMode, setPlayMode, greetFish, welcome, setNight, setBackdrop, feedRandom, resize, pause, resume, dispose,
+    setState, setMode, setPlayMode, greetFish, celebrate, welcome, setNight, setBackdrop, feedRandom, resize, pause, resume, dispose,
     captureFrame, resetCamera, frameView, feedAt,
     get cameraInfo() { return getCameraInfo(); },
     setQualityPolicy, setActivity, notifyInteraction,

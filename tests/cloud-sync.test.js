@@ -45,13 +45,16 @@ function setPlants(state, count) {
   return state;
 }
 
+// 开局布景有好几套、水草株数各不相同；测试一律从 5 株开始，
+// 否则「改成 6/7 株」可能恰好等于开局的株数，变成一次什么都没改的编辑。
+const BASE_PLANTS = 5;
+
 function tank(name, extra = {}) {
   const state = validate(initial(START));
   state.fish[0].name = name;
-  const { plants, ...rest } = extra;
+  const { plants = BASE_PLANTS, ...rest } = extra;
   Object.assign(state, rest);
-  if (typeof plants === 'number') setPlants(state, plants);
-  return state;
+  return setPlants(state, plants);
 }
 
 function createHarness({ configured = true, debounceMs = DEBOUNCE, startMs = START, overrides = {}, gate = null, fake = createFakeSupabase({ startMs }) } = {}) {

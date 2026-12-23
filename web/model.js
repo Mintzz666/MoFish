@@ -238,6 +238,21 @@ export function growthToNextStage(growth) {
 
 // ------------------------------------------------------------------ 创建
 
+// 起始名字按鱼型来取：银色的鱼不会再叫「阿橘」。随时可以改名。
+const FISH_NAMES = Object.freeze({
+  sunset: ['小满', '阿橘', '暖暖', '落落', '金豆'], mint: ['泡泡', '青青', '薄荷', '跳跳', '小翠'],
+  moon: ['小月', '霜霜', '阿银', '白露', '云朵'], coral: ['桃桃', '珊珊', '团圆', '小樱', '草莓'],
+  ribbon: ['青团', '丝丝', '阿带', '长长', '柳柳'], puff: ['团子', '圆圆', '汤圆', '豆包', '柚子'],
+  fan: ['慢慢', '扇扇', '枫枫', '阿罗', '晚晚'], dart: ['星子', '飞飞', '嗖嗖', '小蓝', '流星'],
+  whisker: ['须须', '沙沙', '土豆', '阿须', '泥泥']
+});
+function pickName(typeId, taken = []) {
+  const names = FISH_NAMES[typeId] || FISH_NAMES.sunset;
+  const free = names.find((name) => !taken.includes(name));
+  if (free) return free;
+  for (let n = 2; ; n += 1) if (!taken.includes(`${names[0]}${n}`)) return `${names[0]}${n}`;
+}
+
 export function makeFish(index = 0, now = Date.now(), options = {}) {
   const typeId = options.species
     ? normalizeSpeciesId(options.species)
@@ -245,7 +260,7 @@ export function makeFish(index = 0, now = Date.now(), options = {}) {
   const id = options.id || newId();
   return {
     id,
-    name: options.name || ['小满', '泡泡', '阿橘', '小月', '青团', '慢慢', '星子', '团子', '须须'][index % 9],
+    name: options.name || pickName(typeId, options.taken),
     species: typeId,
     born: options.born ?? now,
     growth: clamp(options.growth ?? 0, 0, 1),
@@ -256,47 +271,34 @@ export function makeFish(index = 0, now = Date.now(), options = {}) {
 
 /**
  * 首缸推荐构图：4 套模板按 layoutSeed 选一套再轻微抖动。
- * 首次创建后写入存档，之后进入/切画质/刷新都不会重新排布。
+ * 主景偏在黄金分割处，后高前低，水草贴着石头和沉木生长，中间留出游动的空地。
+ * 首次创建后写入存档，之后进入/切画质/刷新都不会重新排布；已有鱼缸不受影响。
  */
+const slot = (kind, type, x, z, scale) => ({ kind, type, x, z, scale });
 const STARTER_LAYOUTS = [
-  [
-    { kind: 'plant', type: 'vallis', x: 0.12, z: 0.16, scale: 1.24 },
-    { kind: 'plant', type: 'vallis', x: 0.21, z: 0.1, scale: 1.07 },
-    { kind: 'plant', type: 'rotala', x: 0.31, z: 0.14, scale: 1.18 },
-    { kind: 'rock', type: 'seiryu', x: 0.44, z: 0.3, scale: 1.12 },
-    { kind: 'rock', type: 'pebble', x: 0.56, z: 0.44, scale: 0.9 },
-    { kind: 'wood', type: 'branch', x: 0.74, z: 0.24, scale: 1.29 },
-    { kind: 'plant', type: 'anubias', x: 0.84, z: 0.3, scale: 1.18 },
-    { kind: 'plant', type: 'carpet', x: 0.5, z: 0.66, scale: 1.36 }
+  [ // 青石草甸
+    slot('rock', 'seiryu', 0.35, 0.32, 1.5), slot('rock', 'seiryu', 0.49, 0.42, 0.95), slot('rock', 'pebble', 0.61, 0.56, 0.8),
+    slot('plant', 'vallis', 0.13, 0.12, 1.28), slot('plant', 'vallis', 0.23, 0.07, 1.1), slot('plant', 'fern', 0.25, 0.4, 1.05),
+    slot('plant', 'carpet', 0.41, 0.66, 1.3), slot('plant', 'carpet', 0.2, 0.7, 1.05),
+    slot('plant', 'rotala', 0.8, 0.12, 1.25), slot('plant', 'rotala', 0.89, 0.2, 1.05)
   ],
-  [
-    { kind: 'plant', type: 'fern', x: 0.16, z: 0.23, scale: 1.3 },
-    { kind: 'plant', type: 'carpet', x: 0.28, z: 0.62, scale: 1.43 },
-    { kind: 'rock', type: 'sandstone', x: 0.36, z: 0.26, scale: 1.18 },
-    { kind: 'rock', type: 'slate', x: 0.44, z: 0.49, scale: 1.06 },
-    { kind: 'plant', type: 'vallis', x: 0.63, z: 0.12, scale: 1.36 },
-    { kind: 'wood', type: 'stump', x: 0.72, z: 0.32, scale: 1.23 },
-    { kind: 'plant', type: 'moss', x: 0.8, z: 0.6, scale: 1.24 },
-    { kind: 'plant', type: 'vallis', x: 0.9, z: 0.16, scale: 1.12 }
+  [ // 沉木林
+    slot('wood', 'branch', 0.33, 0.24, 1.45), slot('rock', 'lava', 0.23, 0.44, 1.05), slot('rock', 'pebble', 0.55, 0.56, 0.82),
+    slot('plant', 'fern', 0.28, 0.32, 1.25), slot('plant', 'anubias', 0.42, 0.44, 1.12), slot('plant', 'moss', 0.52, 0.36, 1),
+    slot('plant', 'vallis', 0.74, 0.1, 1.36), slot('plant', 'vallis', 0.85, 0.14, 1.15), slot('plant', 'rotala', 0.12, 0.14, 1.12),
+    slot('plant', 'carpet', 0.71, 0.64, 1.24)
   ],
-  [
-    { kind: 'wood', type: 'branch', x: 0.2, z: 0.16, scale: 1.35 },
-    { kind: 'plant', type: 'anubias', x: 0.3, z: 0.24, scale: 1.24 },
-    { kind: 'plant', type: 'rotala', x: 0.42, z: 0.12, scale: 1.18 },
-    { kind: 'rock', type: 'lava', x: 0.55, z: 0.3, scale: 1.12 },
-    { kind: 'rock', type: 'pebble', x: 0.62, z: 0.46, scale: 0.95 },
-    { kind: 'plant', type: 'fern', x: 0.8, z: 0.18, scale: 1.36 },
-    { kind: 'plant', type: 'carpet', x: 0.7, z: 0.64, scale: 1.3 }
+  [ // 溪谷
+    slot('rock', 'slate', 0.2, 0.3, 1.32), slot('rock', 'slate', 0.31, 0.46, 0.9), slot('rock', 'pebble', 0.5, 0.58, 0.85),
+    slot('wood', 'stump', 0.77, 0.3, 1.36), slot('plant', 'rotala', 0.11, 0.13, 1.25), slot('plant', 'rotala', 0.21, 0.08, 1.12),
+    slot('plant', 'fern', 0.34, 0.27, 1.05), slot('plant', 'anubias', 0.69, 0.43, 1.1), slot('plant', 'vallis', 0.9, 0.12, 1.26),
+    slot('plant', 'carpet', 0.23, 0.69, 1.2)
   ],
-  [
-    { kind: 'plant', type: 'carpet', x: 0.18, z: 0.6, scale: 1.36 },
-    { kind: 'rock', type: 'seiryu', x: 0.3, z: 0.28, scale: 1.23 },
-    { kind: 'plant', type: 'moss', x: 0.38, z: 0.19, scale: 1.24 },
-    { kind: 'wood', type: 'stump', x: 0.46, z: 0.42, scale: 1.29 },
-    { kind: 'plant', type: 'vallis', x: 0.66, z: 0.12, scale: 1.24 },
-    { kind: 'plant', type: 'vallis', x: 0.75, z: 0.18, scale: 1.12 },
-    { kind: 'rock', type: 'sandstone', x: 0.86, z: 0.34, scale: 1.06 },
-    { kind: 'plant', type: 'rotala', x: 0.9, z: 0.18, scale: 1.18 }
+  [ // 暖沙岛
+    slot('rock', 'sandstone', 0.62, 0.33, 1.42), slot('rock', 'sandstone', 0.74, 0.47, 0.9), slot('rock', 'pebble', 0.5, 0.52, 0.8),
+    slot('wood', 'branch', 0.53, 0.2, 1.12), slot('plant', 'fern', 0.79, 0.25, 1.22), slot('plant', 'anubias', 0.66, 0.52, 1),
+    slot('plant', 'vallis', 0.1, 0.11, 1.24), slot('plant', 'vallis', 0.2, 0.16, 1.02), slot('plant', 'rotala', 0.89, 0.13, 1.18),
+    slot('plant', 'carpet', 0.55, 0.7, 1.24)
   ]
 ];
 
@@ -304,18 +306,18 @@ const STARTER_LAYOUTS = [
 export function starterDecor(layoutSeed, decorate = (item, i) => item) {
   const rnd = mulberry32(layoutSeed);
   const template = STARTER_LAYOUTS[Math.floor(rnd() * STARTER_LAYOUTS.length) % STARTER_LAYOUTS.length];
-  return template.map((slot, i) => {
+  return template.map((place, i) => {
     const jitterX = (rnd() - 0.5) * 0.03;
     const jitterZ = (rnd() - 0.5) * 0.03;
     const item = {
       id: `d${i + 1}-${(layoutSeed >>> 0).toString(36)}`,
-      kind: slot.kind,
-      type: slot.type,
-      x: clamp(slot.x + jitterX, 0.04, 0.96),
-      z: clamp(slot.z + jitterZ, 0.05, 0.95),
+      kind: place.kind,
+      type: place.type,
+      x: clamp(place.x + jitterX, 0.04, 0.96),
+      z: clamp(place.z + jitterZ, 0.05, 0.95),
       rot: rnd() * Math.PI * 2,
-      scale: clamp(slot.scale * (0.92 + rnd() * 0.16), 0.6, 1.6),
-      seed: hashSeed(`${layoutSeed}:${i}:${slot.type}`),
+      scale: clamp(place.scale * (0.92 + rnd() * 0.16), 0.6, 1.6),
+      seed: hashSeed(`${layoutSeed}:${i}:${place.type}`),
       v: LOOK_VERSION
     };
     return decorate(item, i) || item;

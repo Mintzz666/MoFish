@@ -62,7 +62,7 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   await page.evaluate(`document.getElementById('tank').focus()`);await key('ArrowRight');
   const moved=await page.evaluate(`window.__mofish.cameraInfo.yaw`);await page.click('#more-button');await page.click('#camera-reset');
   const camera=await page.evaluate(`window.__mofish.cameraInfo`);
-  check('相机确实能转动，回正按钮真的恢复默认构图',Math.abs(moved)>.001&&Math.abs(camera.yaw)<1e-9&&Math.abs(camera.pitch-.32)<1e-9&&Math.abs(camera.distance-5.1)<1e-9,JSON.stringify({moved,camera}));await closeMenu();
+  check('相机确实能转动，回正按钮真的恢复默认构图',Math.abs(moved)>.001&&Math.abs(camera.yaw)<1e-9&&Math.abs(camera.pitch-.21)<1e-9&&Math.abs(camera.distance-5.1)<1e-9,JSON.stringify({moved,camera}));await closeMenu();
   await page.click('#field-guide');check('观察册九种鱼型只读、没有添鱼或解锁操作',await page.evaluate(`document.getElementById('guide-dialog').open&&document.querySelectorAll('.guide-card').length===9&&document.querySelectorAll('#guide-grid button, #guide-grid input').length===0`));await page.shot('gallery-field-guide.png');await page.click('#guide-close');
   await page.click('#add-fish');
   check('选鱼弹窗与观察册的九种成年鱼轮廓一致',await page.evaluate(`(()=>{const g=[...document.querySelectorAll('#guide-grid .guide-art svg')].map(s=>s.outerHTML),s=[...document.querySelectorAll('#species-options .species-card svg')].map(e=>e.outerHTML);return g.length===9&&s.length===9&&g.every((v,i)=>v===s[i]);})()`));

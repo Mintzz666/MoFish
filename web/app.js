@@ -20,6 +20,7 @@ import { createSyncEngine, STATUS } from './cloud/sync.js';
 import { parseAuthCallback } from './cloud/auth.js';
 import { createAccountUI } from './ui/account.js';
 import { renderGrowthJournal } from './ui/growth-journal.js';
+import { createNowLine } from './ui/now-line.js';
 import { createPhotoUI } from './ui/photo.js';
 import { createObservationUI } from './ui/observation.js';
 import { renderFishArtwork, renderSpeciesPreview, renderFieldGuide } from './ui/fish-art.js';
@@ -35,6 +36,8 @@ let rendererRetry = 0;
 import { createView2D } from './view2d.js';
 import { createDecorHistory } from './decor-history.js';
 import { createGuestGrowthClock } from './guest-growth.js';
+import { isLampOff, sceneCaption } from './almanac.js';
+import { anniversaries, createFootprints, describeBond } from './milestones.js';
 import { createSharingApi } from './cloud/sharing-api.js';
 import { createSharedSyncEngine } from './cloud/shared-sync.js';
 import { createCollaborationRouter } from './cloud/collaboration-router.js';
@@ -69,6 +72,9 @@ const prefs = readPrefs();
 let backdropPref = readBackdropPref(storage);
 const isPhone = matchMedia('(max-width: 720px)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 let quality = ['auto','low','high'].includes(prefs.quality) ? prefs.quality : 'auto';
+// 「灯光跟随时间」只改变这台设备看到的光，不改动存档里（共养时大家共用）的昼夜。
+let lampAuto = prefs.lampAuto === true;
+const lampOff = () => lampAuto ? isLampOff() : state.night;
 let stageVisible = true;
 let rendererUsed3d = false;
 let rendererCacheRequestedFor = null;
@@ -207,7 +213,7 @@ function createView(kind) {
     return createView2D({
       canvas,
       quality,
-      night: state.night,
+      night: lampOff(),
       backdrop: backdropPref,
       reduceMotion,
       canFeed: canEditAquarium, placeFood,
@@ -219,7 +225,7 @@ function createView(kind) {
   return createView3D({
     canvas,
     quality,
-    night: state.night,
+    night: lampOff(),
     backdrop: backdropPref,
     reduceMotion,
     canFeed: canEditAquarium, placeFood,
@@ -289,7 +295,7 @@ async function setRenderer(kind, { silent = false } = {}) {
     }
   }
   view.setState(state);
-  view.setNight(state.night);
+  view.setNight(lampOff());
   writePrefs({ renderer: viewMode });
   updateRendererChrome();
   applyEditMode(editMode === 'decor' && viewMode === '3d' ? 'decor' : 'view');
@@ -298,15 +304,16 @@ async function setRenderer(kind, { silent = false } = {}) {
   refreshPanels();
   $('toggle-2d').disabled = false;
   $('retry-3d').disabled = false;
-  $('stage-status').textContent = '自在游动中';
   view?.setQualityPolicy?.(quality);
+  nowLine.tick();
+  if (!welcomed) { welcomed = true; setTimeout(() => view?.welcome?.(), 1400); }
   applyRuntimeActivity();
   if (viewMode === '3d') { rendererUsed3d = true; cacheUsedRenderer(); }
 }
 
 function applyRuntimeActivity() {
   const visible = !document.hidden && (stageVisible || Boolean(document.fullscreenElement));
-  if (view?.setActivity) view.setActivity({visible});
+  if (view?.setActivity) view.setActivity({visible, watching: Boolean(observationUI?.active || document.fullscreenElement)});
   else if (visible) view?.resume?.(); else view?.pause?.();
 }
 function cacheUsedRenderer() {
@@ -329,8 +336,8 @@ function recreate3D() {
 function updateRendererChrome() {
   const is2d = viewMode === '2d';
   $('toggle-2d').setAttribute('aria-pressed', String(is2d));
-  $('toggle-2d').textContent = is2d ? '3D' : '2D';
-  $('toggle-2d').setAttribute('title', is2d ? '切换到 3D' : '切换到 2D');
+  $('toggle-2d').textContent = is2d ? '换回立体画面' : '换成平面画面';
+  $('toggle-2d').setAttribute('title', is2d ? '立体画面可以布景、转动视角' : '平面画面更省电；布景需要立体画面');
   $('renderer-note').hidden = !is2d;
   $('renderer-note').textContent = is2d ? '2D 模式 · 更多互动请切回 3D' : '';
   $('retry-3d').hidden = !is2d;
@@ -371,7 +378,15 @@ function applyEditMode(next) {
   refreshPanels();
 }
 
-function showTip(text) { $('tank-tip').textContent = text; }
+let tipTimer;
+/** 提示只停留几秒，不长期盖在水景上；定点投喂与布景这类「正在进行」的提示会一直留着。 */
+function showTip(text) {
+  const tip = $('tank-tip');
+  tip.textContent = text;
+  tip.classList.remove('is-quiet');
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(() => { if (!feedPoint && editMode === 'view') tip.classList.add('is-quiet'); }, 6500);
+}
 
 // ------------------------------------------------------------------ 同步引擎
 const legacyEngine = createSyncEngine({
@@ -476,6 +491,34 @@ const hasSession = Boolean(store.readSession());
 const absent = hasSession ? 0 : catchUp(state);
 const guestGrowthClock = createGuestGrowthClock(state);
 
+// ------------------------------------------------------------------ 成长足迹与「此刻」
+const footprints = createFootprints(storage);
+let welcomed = false;
+let hiddenAt = 0;
+let awayUntil = performance.now() + 6000; // 刚打开或刚回来时发现的长大，都算「你不在的时候」
+/** 有鱼进入下一个阶段时轻轻庆祝一次。只认真实的成长变化。 */
+function noteGrowth() {
+  const grown = footprints.observe(state.fish);
+  if (!grown.length) return;
+  const names = grown.map(({ fish }) => fish.name).join('、');
+  const stage = grown[0].stage.name.replace(/期$/, '');
+  const what = grown.every((g) => g.stage.key === grown[0].stage.key) ? `长成${stage}了` : '都长大了一点';
+  toast(performance.now() < awayUntil ? `你不在的时候，${names}${what}。` : `${names}${what}。`);
+  setTimeout(() => grown.forEach(({ fish }) => view?.celebrate?.(fish.id)), 300);
+}
+const nowLine = createNowLine({
+  node: $('stage-status'), getMoments: () => view?.moments, getFish: () => state.fish, getNight: lampOff,
+  isQuiet: () => document.hidden || !stageVisible || switchingRenderer || !view
+});
+/** 纪念日一天只提一次。 */
+function noteAnniversary() {
+  const [first] = anniversaries(state.fish), today = new Date().toDateString();
+  if (!first || readPrefs().anniversary === today) return;
+  writePrefs({ anniversary: today });
+  toast(`今天是${first.fish.name}来到鱼缸的第 ${first.day} 天。`);
+  view?.celebrate?.(first.fish.id);
+}
+
 // ------------------------------------------------------------------ 状态应用
 let persistedCanonical = canonicalState(state);
 
@@ -490,7 +533,7 @@ function applyState(next) {
   if(lens==='fish'&&!state.fish.some(f=>f.id===activeFishId))setLens('close');
   if(recentlyAdded&&!state.fish.some(f=>f.id===recentlyAdded.id&&f.name===recentlyAdded.name&&!f.meals))clearNewFish();
   view?.setState(state);
-  view?.setNight(state.night);
+  view?.setNight(lampOff());
   refreshAll();
 }
 
@@ -735,7 +778,10 @@ function selectFish(id) {
   openInspector();
   refreshPanels();
   refreshFishList();
-  if (matchMedia('(max-width: 1023px)').matches) requestAnimationFrame(() => {
+  if (!matchMedia('(max-width: 1023px)').matches) { // 从下方卡片点开时，资料在鱼缸旁边：把它带回视野
+    const stage = $('aquarium');
+    if (stage.getBoundingClientRect().top < 0) stage.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'instant' : 'smooth' });
+  } else requestAnimationFrame(() => {
     const inspector = $('inspector');
     if (activeFishId === id && inspector.open) inspector.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   });
@@ -748,15 +794,24 @@ function describeStage(growth) {
 
 function refreshAll() {
   photoUI?.invalidateIfScopeChanged();
-  $('aquarium').dataset.night = String(state.night);
+  noteGrowth();
+  const night = lampOff(), caption = sceneCaption();
+  $('aquarium').dataset.night = String(night);
   refreshCounters();
   refreshFishList();
   refreshPanels();
-  $('scene-label').textContent = state.night ? '月光 · 好梦水域' : '日光 · 静谧水域';
-  $('scene-sub').textContent = state.night ? '灯熄了，鱼也慢下来' : '随时回来，都有鱼在等你';
-  $('night').setAttribute('aria-pressed', String(state.night));
-  $('sound').setAttribute('aria-pressed', String(ambientAudio.isRunning));
+  if ($('scene-label').textContent !== caption.title) $('scene-label').textContent = caption.title;
+  if ($('scene-sub').textContent !== caption.line) $('scene-sub').textContent = caption.line;
+  labelToggle('night', night, night ? '开灯，回到日光' : '关灯，换成月光');
+  labelToggle('sound', ambientAudio.isRunning, ambientAudio.isRunning ? '关掉水声' : '打开水声');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', night ? '#162527' : '#f6f4ed');
   refreshSharedAccess();
+}
+
+function labelToggle(id, on, label) {
+  $(id).setAttribute('aria-pressed', String(on));
+  $(id).setAttribute('aria-label', label);
+  $(id).title = label;
 }
 
 function refreshCounters() {
@@ -797,7 +852,7 @@ function refreshFishList() {
     }
     const {card,art,name,detail,fill} = record;
     const stage = describeStage(fish.growth);
-    const artKey = JSON.stringify([fish.species,fish.look?.v,fish.look?.seed,fish.growth]);
+    const artKey = JSON.stringify([fish.species,fish.look?.v,fish.look?.seed,Math.round(fish.growth*60)]); // 每 15 秒的细微成长不必重画插画
     if (record.artKey !== artKey) { art.innerHTML = fishSVG(fish); record.artKey = artKey; }
     if (name.textContent !== fish.name) name.textContent = fish.name;
     const description = `${stage.name} · ${Math.max(1, Math.floor(ageDays(fish.born, now)) + 1)} 天`;
@@ -816,6 +871,7 @@ function refreshPanels() {
   $('focus-view').title = editMode === 'decor' ? '先完成布景，再静静观赏' : '收起界面，静静看一会儿；Esc 返回';
   $('take-photo').disabled = editMode === 'decor' || switchingRenderer || !view;
   $('take-photo').title = editMode === 'decor' ? '先完成布景，再留下这一刻' : '拍下当前画面，只在本机生成图片';
+  $('inspector-title').textContent = editMode === 'decor' ? '水底布景' : '成长手记';
   $('fish-panel').hidden = editMode === 'decor';
   $('decor-panel').hidden = editMode !== 'decor';
   refreshFishPanel();
@@ -833,7 +889,15 @@ function refreshFishPanel() {
   const now = Date.now();
   $('detail-name').textContent = fish.name;
   $('detail-type').textContent = `${a.name} · ${stage.name}`;
-  renderGrowthJournal(document, fish, viewMode==='3d' ? temperament(fish).note : '');
+  renderGrowthJournal(document, fish, temperament(fish).note);
+  const portraitKey = `${fish.id}:${Math.round(fish.growth*60)}`;
+  if ($('detail-art').dataset.key !== portraitKey) { $('detail-art').dataset.key = portraitKey; $('detail-art').innerHTML = fishSVG(fish); }
+  $('detail-bond').textContent = describeBond(fish.meals);
+  const dates = footprints.datesOf(fish.id);
+  for (const node of document.querySelectorAll('[data-stage-date]')) {
+    const key = node.dataset.stageDate, at = key === 'fry' ? fish.born : dates[key];
+    node.textContent = Number.isFinite(at) ? new Date(at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '';
+  }
   $('follow-fish').hidden=viewMode!=='3d';
   $('detail-age').textContent = `${Math.max(1, Math.floor(ageDays(fish.born, now)) + 1)} 天`;
   $('detail-meals').textContent = `${fish.meals} 口`;
@@ -848,6 +912,10 @@ function refreshFishPanel() {
   } else {
     const days = remain / GROWTH.naturalPerDay;
     $('detail-next').textContent = `再长 ${Math.max(1, Math.ceil(days))} 天左右（正常喂食会更快）进入${nextStage.name}。`;
+  }
+  if (!engine.isCloud) { // 游客的进食记录就在本机；云端由服务端结算，不在这里猜
+    const eaten = (fish.fedAt || []).filter((t) => now - t < 86400000).length;
+    $('detail-next').textContent += eaten >= GROWTH.bitesPerDay ? ' 今天已经吃饱了。' : ` 今天还能吃 ${GROWTH.bitesPerDay - eaten} 口长身体。`;
   }
   const pending = engine.isCloud ? engine.pendingFeeds : 0;
   $('detail-pending').hidden = !pending;
@@ -950,10 +1018,10 @@ async function setSound(on) {
   try {
     const active = await ambientAudio.setEnabled(on);
     writePrefs({ sound: active });
-    $('sound').setAttribute('aria-pressed', String(active));
+    labelToggle('sound', active, active ? '关掉水声' : '打开水声');
   } catch {
     writePrefs({ sound: false });
-    $('sound').setAttribute('aria-pressed', 'false');
+    labelToggle('sound', false, '打开水声');
     toast('当前浏览器暂时无法播放水声。');
   }
 }
@@ -970,15 +1038,24 @@ observationUI = createObservationUI({
     if(feedPoint)targetFood(false);
     view?.resize?.();
     setLens(active?'close':'tank');
+    wakeControls();
     markInteraction();refreshPanels();applyRuntimeActivity();
   }
 });
+// 静静看时，几秒没有操作就把按钮也收起来；动一下鼠标、点一下屏幕或按键就回来。
+let idleTimer;
+function wakeControls() {
+  document.body.classList.remove('is-idle');
+  clearTimeout(idleTimer);
+  if (observationUI?.active) idleTimer = setTimeout(() => document.body.classList.add('is-idle'), 4500);
+}
+for (const type of ['pointermove', 'pointerdown', 'keydown', 'focusin']) document.addEventListener(type, wakeControls, { passive: true });
 photoUI = createPhotoUI({
   capture: () => {
     if (editMode !== 'view' || switchingRenderer || !view?.captureFrame) throw new Error('先回到观赏画面，再留下这一刻。');
     return view.captureFrame();
   },
-  getContext: () => ({ night: state.night, fishCount: state.fish.length, decorCount: state.decor.length }),
+  getContext: () => ({ night: lampOff(), fishCount: state.fish.length, decorCount: state.decor.length }),
   getScope: () => engine.generation,
   beforeOpen: prepareGalleryDialog,
   beforeCapture: async () => {
@@ -1021,8 +1098,24 @@ $('add-fish').onclick = () => openSpeciesPicker();
 $('add-plant').onclick = () => addDecorObject('plant');
 $('add-rock').onclick = () => addDecorObject('rock');
 $('add-wood').onclick = () => addDecorObject('wood');
-$('night').onclick = () => { if (!canEditAquarium()) return; state.night = !state.night; save(); view?.setNight(state.night); refreshAll(); };
+$('night').onclick = () => {
+  if (!canEditAquarium()) return;
+  const next = !lampOff();
+  if (lampAuto) { lampAuto = false; $('lamp-auto').checked = false; writePrefs({ lampAuto }); } // 亲手开关过，就以手动为准
+  if (state.night !== next) { state.night = next; save(); }
+  view?.setNight(lampOff());
+  refreshAll();
+};
+$('lamp-auto').checked = lampAuto;
+$('lamp-auto').onchange = (event) => {
+  lampAuto = event.target.checked;
+  writePrefs({ lampAuto });
+  view?.setNight(lampOff());
+  refreshAll();
+  toast(lampAuto ? '灯光会跟着这里的时间亮起和暗下。' : '灯光改回手动。');
+};
 $('sound').onclick = () => setSound(!ambientAudio.isRunning);
+$('fullscreen').hidden = !document.fullscreenEnabled;
 $('fullscreen').onclick = async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
@@ -1146,7 +1239,7 @@ function resetPicker(){
   $('species-random').hidden=false;
 }
 function previewFish(species){
-  const fish=makeFish(state.fish.length,Date.now(),{species});
+  const fish=makeFish(state.fish.length,Date.now(),{species,taken:state.fish.map(f=>f.name)});
   adoption={fish,scope:engine.generation};
   $('species-options').hidden=true;
   $('species-random').hidden=true;
@@ -1521,6 +1614,7 @@ updateRendererChrome();
 // 避免低端设备/软件渲染下首屏被 WebGL 初始化卡住。
 requestAnimationFrame(() => startViews());
 
+setTimeout(noteAnniversary, 9000);
 if (loadWarning) showSaveProblem();
 else if (absent > 0.1) toast(`欢迎回来！离开的 ${Math.round(absent * 10) / 10} 小时里，小鱼又长大了一点。`);
 
@@ -1529,16 +1623,22 @@ setInterval(() => {
   // Guest time advances while watching too, even with no clicks or food.
   // Cloud growth remains server-authoritative and uploads only real edits.
   if (!document.hidden && (!engine.isCloud || hasLocalChanges())) persistLocal();
+  if (!document.hidden && lampAuto && $('aquarium').dataset.night !== String(lampOff())) { view?.setNight(lampOff()); refreshAll(); }
 }, 15000);
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    hiddenAt = performance.now();
     save({ silent: true });
     applyRuntimeActivity();
     if (engine.isCloud) engine.flush({ reason: 'hidden', keepalive: true }).catch(() => {});
     ambientAudio.suspendForBackground();
   } else {
+    const away = hiddenAt ? performance.now() - hiddenAt : 0;
+    if (away > 60000) awayUntil = performance.now() + 6000;
     applyRuntimeActivity();
+    if (lampAuto) view?.setNight(lampOff());
+    if (away > 300000) setTimeout(() => view?.welcome?.(), 900); // 离开一阵再回来，熟悉的鱼会游过来看你
     if (engine.isCloud || engine.openingPersonal) requestForegroundSync('visible');
     else persistLocal();
     ambientAudio.resumeFromBackground().then(refreshAll).catch(() => {});
