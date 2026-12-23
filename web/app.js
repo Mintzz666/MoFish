@@ -254,7 +254,11 @@ function createView(kind) {
     onTag: showNameTag, onSurface: floatToolbar,
     onEat: (fishId) => handleEat(fishId),
     onPickFish: (id) => selectFish(id),
-    onPickDecor: (id) => { if (id && editMode==='decor') selectDecor(id); },
+    onPickDecor: (id) => {
+      if (editMode !== 'decor') return;
+      if (id) selectDecor(id);
+      else if (!pendingDecorId) deselectDecor(); // 待放置的素材保留选中，交给「放在这里」或「取消」。
+    },
     onDecorMove: (id, transform, commit) => moveDecorFromView(id, transform, commit),
     onDecorCancel: cancelDrag,
     onDecorCommit: (id, transform) => moveDecorFromView(id, transform, true),

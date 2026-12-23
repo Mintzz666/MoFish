@@ -58,6 +58,15 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   const undo="document.querySelector('[data-decor-action=\"undo\"]')";
   const undoEmpty=await page.evaluate(undo+'.disabled');
   await addDecor(page,'rock','seiryu');
+  const tapOpenWater = async () => {
+    const box = await page.box('#tank');
+    for (const type of ['mousePressed','mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', {type,x:box.w*.65,y:box.h*.14,button:'left',clickCount:1});
+    }
+  };
+  await tapOpenWater();
+  check('待放置时点空处不弄丢选中环或取消入口', await page.evaluate(`Boolean(window.__mofish.selectedDecor)
+    && window.__mofish.selectionFeedback.id===window.__mofish.selectedDecor && !document.getElementById('float-cancel').hidden`));
   const inHand=await page.evaluate("window.__mofish.selectedDecor");
   await page.click('#more-button');
   await key('Escape');
@@ -68,6 +77,15 @@ export async function runGalleryRegression({ page, browserWs, runDir, check, set
   check('布景中可直接切换同类造景款式且即时生效',Boolean(rockSwitch&&rockSwitch.count===5&&rockSwitch.actual===rockSwitch.target&&rockSwitch.pressed===rockSwitch.target),JSON.stringify(rockSwitch));
   await page.shot('gallery-decor.png');
   await page.click('#float-confirm');
+  await page.evaluate(`(() => {
+    const picker=document.getElementById('decor-picker');
+    picker.value=window.__mofish.state.decor.at(-1).id;
+    picker.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  check('已放置的造景有明确选中反馈',await page.evaluate('Boolean(window.__mofish.selectedDecor) && window.__mofish.selectionFeedback.id===window.__mofish.selectedDecor'));
+  await tapOpenWater();
+  check('点空处同时取消选中环与变换工具',await page.evaluate(`window.__mofish.selectedDecor===null
+    && window.__mofish.selectionFeedback.id===null && document.getElementById('decor-transform').hidden`));
   const undoReady=await page.evaluate('!'+undo+'.disabled');
   await page.evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Z',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}))");
   check('Mac 的重做快捷键不会被当成又一次撤销',await page.evaluate('!'+undo+'.disabled'));

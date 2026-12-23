@@ -886,7 +886,7 @@ export function createView3D({
           greetNearestFish(hit.point);
           if (playMode) return;
         } else {
-          selectDecor(null);
+          // 由上层一起更新选中环与操作条，避免只清除水中的高亮。
           onPickDecor(null);
         }
       }
