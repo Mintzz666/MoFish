@@ -936,12 +936,22 @@ async function main() {
     const workerBeforeBuildTest = await page.evaluate(`navigator.serviceWorker.getRegistration().then(r=>({active:r?.active?.state,waiting:r?.waiting?.state,installing:r?.installing?.state,available:window.__mofish.updateAvailable,bannerHidden:document.getElementById('update-banner').hidden}))`);
     execFileSync(process.execPath,['--test','tests/asset-build.test.js'],{cwd:repo,stdio:'pipe'});
     const manifestAfterBuildTest = readFileSync(path.join(repo,'dist/asset-manifest.json'),'utf8');
-    await page.evaluate(`navigator.serviceWorker.getRegistration().then(r=>r?.update())`);
+    // 在同一页走完桌面 → 手机 → 桌面。软件渲染大画面时，Chrome 会推迟发送更新请求。
+    // 仍要求真实的更新检查完成，并核对控制该页的离线清单，不能只凭没有横幅判定成功。
+    await page.setViewport(390, 844, true);
+    const servingBuild = await page.evaluate(`(async () => {
+      const registration = await navigator.serviceWorker.ready;
+      await registration.update();
+      const manifest = await (await fetch('./asset-manifest.json')).json();
+      return { buildId: manifest.buildId, controlled: Boolean(navigator.serviceWorker.controller) };
+    })()`);
+    await page.setViewport(1440, 900, false);
     const workerStable = await waitFor(page, `navigator.serviceWorker.getRegistration().then(r=>Boolean(r?.active&&!r.installing&&!r.waiting))`,{timeoutMs:5000,intervalMs:100});
     const workerAfterBuildTest = await page.evaluate(`navigator.serviceWorker.getRegistration().then(r=>({active:r?.active?.state,waiting:r?.waiting?.state,installing:r?.installing?.state,available:window.__mofish.updateAvailable,bannerHidden:document.getElementById('update-banner').hidden}))`);
     check('并行构建测试保留当前预览且不制造更新横幅',manifestBeforeBuildTest===manifestAfterBuildTest&&Boolean(workerStable)
+      && servingBuild.controlled && servingBuild.buildId === assetManifest.buildId
       && !workerAfterBuildTest.available && workerAfterBuildTest.bannerHidden,
-      JSON.stringify({manifestUnchanged:manifestBeforeBuildTest===manifestAfterBuildTest,workerStable,before:workerBeforeBuildTest,after:workerAfterBuildTest}));
+      JSON.stringify({manifestUnchanged:manifestBeforeBuildTest===manifestAfterBuildTest,workerStable,servingBuild,before:workerBeforeBuildTest,after:workerAfterBuildTest}));
     if (process.env.MOFISH_E2E_BUILD_ISOLATION_ONLY === '1') {
       writeFileSync(path.join(RUN_DIR,'result.json'),JSON.stringify(results,null,2));
       return results.filter(r=>!r.ok).length;
