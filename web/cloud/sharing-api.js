@@ -14,11 +14,11 @@ const MESSAGES = {
 export function createSharingApi({url,anonKey,auth,fetchImpl=globalThis.fetch,timeoutMs=15000}={}) {
  const base=String(url||'').replace(/\/+$/,'');let realtime=null;let activeChannel=null;let realtimeEpoch=0;
  async function token(refresh=false){const r=refresh?await auth.refresh():await auth.getSession({allowRefresh:false});return r.session?.access_token||null;}
- async function rpc(name,payload={},table=false){
+ async function rpc(name,payload={},table=false,{keepalive=false}={}){
   let jwt=await token();if(!jwt)return {ok:false,code:'not_authenticated',error:MESSAGES.not_authenticated};
   for(let attempt=0;attempt<2;attempt++){
    try{
-    const r=await fetchImpl(base+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:anonKey,Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(timeoutMs)});
+    const r=await fetchImpl(base+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:anonKey,Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify(payload),...(keepalive?{keepalive:true}:{signal:AbortSignal.timeout(timeoutMs)})});
     if(r.status===401&&attempt===0){
      const refreshed=await auth.refresh();
      if(refreshed.transient||refreshed.stale)return {ok:false,code:'network_error',error:'暂时连不上，请稍后重试。'};
@@ -64,7 +64,7 @@ export function createSharingApi({url,anonKey,auth,fetchImpl=globalThis.fetch,ti
   setMemberRole:({aquariumId,userId,role})=>rpc('shared_manage_member',{p_id:aquariumId,p_user_id:userId,p_role:role}),
   removeMember:({aquariumId,userId})=>rpc('shared_manage_member',{p_id:aquariumId,p_user_id:userId,p_role:null}),
   acceptInvite:token=>rpc('shared_accept_invite',{p_token:String(token).trim()}),leaveAquarium:id=>rpc('shared_leave_aquarium',{p_id:id}),
-  apply:(id,operationId,operations)=>rpc('shared_apply_operations',{p_id:id,p_operation_id:operationId,p_operations:operations}),
+  apply:(id,operationId,operations,options)=>rpc('shared_apply_operations',{p_id:id,p_operation_id:operationId,p_operations:operations},false,options),
   feed:(id,operationId,fishId,bites=1)=>rpc('shared_record_feeding',{p_id:id,p_operation_id:operationId,p_fish_id:fishId,p_bites:bites},true),
   settle:id=>rpc('shared_settle_growth',{p_id:id,p_cap_seconds:86400},true)
  };
