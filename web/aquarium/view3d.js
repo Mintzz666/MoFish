@@ -84,7 +84,6 @@ export function createView3D({
   let dragState = null;
   let pointers = new Map();
   let lastPinch = 0;
-  let nightTarget = night;
   let currentBackdrop = backdrop;
   let following = null;
   let hovered = null, spotlit = null, spotUntil = 0, tagged = false, hoverAt = 0; // 名牌挂在哪条鱼头上
@@ -157,10 +156,9 @@ export function createView3D({
 
   // ---------------------------------------------------------------- 初始化
   function init() {
-    scene3d = createTankScene({ canvas, quality: qualityKey, reduceMotion, air: air(), onSurface, effectsLevel: renderPolicy.effectsLevel,
+    scene3d = createTankScene({ canvas, quality: qualityKey, initialNight: night, reduceMotion, air: air(), onSurface, effectsLevel: renderPolicy.effectsLevel,
       powerPreference: initialQuality === 'high' ? 'high-performance' : 'low-power' });
     appliedEffectsLevel = renderPolicy.effectsLevel;
-    scene3d.setNight(nightTarget ? 1 : 0);
     if (currentBackdrop) scene3d.setBackdrop(currentBackdrop);
     scene3d.resize(canvas.clientWidth || 800, canvas.clientHeight || 480, air());
 
@@ -996,8 +994,7 @@ export function createView3D({
   // ---------------------------------------------------------------- 生命周期
   // Quality changes affect runtime effects and frame pacing, retaining this canvas and geometry.
   function setNight(on) {
-    nightTarget = Boolean(on);
-    scene3d?.setNight(nightTarget);
+    scene3d?.setNight(Boolean(on));
   }
 
   function setBackdrop(pref) {

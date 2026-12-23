@@ -115,7 +115,7 @@ function sandGeometry() {
  * 建场景。返回的对象由 view3d 持有；dispose() 必须能释放全部 GPU 资源，
  * 因为用户可能在 2D/3D 之间反复切换（要求：切换后内存不能持续上涨）。
  */
-export function createTankScene({ canvas, quality = 'high', reduceMotion = false, effectsLevel, powerPreference = 'default', air = 52, onSurface }) {
+export function createTankScene({ canvas, quality = 'high', initialNight = false, reduceMotion = false, effectsLevel, powerPreference = 'default', air = 52, onSurface }) {
   const settings = QUALITY[quality === 'low' ? 'low' : 'high'];
   let currentEffectsLevel = Number.isInteger(effectsLevel) ? clamp(effectsLevel, 0, 2) : quality === 'low' ? 0 : 2;
   let rendererWidth = 0, rendererHeight = 0, airHeight = air;
@@ -353,7 +353,9 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     shades.roomDay.set(tint.room[0]); shades.roomNight.set(tint.room[1]);
   }
   applyTint();
-  let night = 0, nightTarget = 0, elapsed = 0, shadowAge = Infinity, rippleCursor = 0, disposed = false, backdropSerial = 0;
+  // 重开和切换画面时直接沿用当前灯光，之后开关灯才需要渐变。
+  let night = initialNight ? 1 : 0, nightTarget = night;
+  let elapsed = 0, shadowAge = Infinity, rippleCursor = 0, disposed = false, backdropSerial = 0;
   function addRipple(x, z, strength = 0.8) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     waterMat.uniforms.uRipples.value[rippleCursor].set(x, z, elapsed, clamp(strength, 0, 1));

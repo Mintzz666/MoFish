@@ -1012,6 +1012,10 @@ async function main() {
     // Use the actual starter layout. This is an isolated generated aquarium, never a player's save.
     await page.setViewport(1440,900,false);
     await setRenderer(page,'3d');
+    // 上一步已经关灯。创建新画面时直接恢复月光，不能从日光重新过渡一遍。
+    const nightFrame = await waitFor(page, `window.__mofish.renderer === '3d' && window.__mofish.performanceInfo.frames > 0
+      && ({ night: window.__mofish.state.night, mix: window.__mofish.lightingMix })`);
+    check('关灯后切回立体画面，首帧就是月光', nightFrame?.night && nightFrame.mix === 1, JSON.stringify(nightFrame));
     await page.evaluate(`window.__mofish.panel === null || document.getElementById('panel-button').click()`);
     for (const night of [false,true]) {
       await setNight(page,night);
