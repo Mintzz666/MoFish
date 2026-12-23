@@ -184,6 +184,25 @@ test('fish card artwork follows persisted look seed even when id/species/growth 
   assert.equal(renders, 2);
 });
 
+test('fish context menu leaves quiet observation before focusing the inline rename field', () => {
+  const state = initial(NOW), id = state.fish[0].id;
+  const steps = [];
+  let items;
+  const context = vm.createContext({
+    state, switchingRenderer: false, document: { querySelector: () => null }, closeSettings() {},
+    canEditAquarium: () => true, editMode: 'view', lampOff: () => false,
+    contextMenu: { open(x, y, choices) { items = choices; } },
+    observationUI: { active: true, setActive(value) { this.active = value; steps.push(['observe', value]); } },
+    selectFish(value) { steps.push(['open', value]); },
+    openFishDialog(value) { steps.push(['rename', value]); }
+  });
+  vm.runInContext(between('function openContextMenu(', '// ------------------------------------------------------------------ 同步引擎'), context);
+  context.openContextMenu({ kind: 'fish', id, x: 40, y: 100 });
+  assert.deepEqual(steps, [], 'opening the menu alone keeps the current view');
+  items.find(item => item.label === '改名').run();
+  assert.deepEqual(steps, [['observe', false], ['open', id], ['rename', id]]);
+});
+
 function renameHarness({ canEdit = true } = {}) {
   const state = initial(NOW);
   const listeners = new Map();
