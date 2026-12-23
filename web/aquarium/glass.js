@@ -87,9 +87,11 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
     group.add(mesh);
     return mesh;
   }
+  // 后侧的玻璃与上沿先画、水面（renderOrder 3）后画：从水下望上去，它们会被水面的反光挡住，
+  // 不会在水面底下透出一条直线。前玻璃仍然最后画。
   for (const [name, z] of [['front', d / 2 + t / 2], ['back', -d / 2 - t / 2]]) {
     panels.push(box(name, [w + 2 * t, h + soil, t], [0, (h - soil) / 2, z],
-      name === 'back' ? [cut, cut, cut, cut, covered, covered] : [cut, cut, cut, cut, pane, pane]));
+      name === 'back' ? [cut, cut, cut, cut, covered, covered] : [cut, cut, cut, cut, pane, pane], name === 'back' ? 1 : 6));
   }
   for (const [name, x] of [['left', -w / 2 - t / 2], ['right', w / 2 + t / 2]]) {
     panels.push(box(name, [t, h + soil, d], [x, (h - soil) / 2, 0],
@@ -104,10 +106,10 @@ export function createGlassTank(tank, { quality = 'high' } = {}) {
     for (const z of [-d / 2, d / 2]) {
       box('silicone-join', [0.012, h + soil, 0.012], [x, (h - soil) / 2, z], seam, 7);
     }
-    box('rim-highlight', [0.006, 0.006, d], [x + Math.sign(x) * t * 0.7, h + 0.002, 0], glint, 8);
+    box('rim-highlight', [0.006, 0.006, d], [x + Math.sign(x) * t * 0.7, h + 0.002, 0], glint, 2);
   }
   for (const z of [-d / 2, d / 2]) {
-    box('rim-highlight', [w + t, 0.006, 0.006], [0, h + 0.002, z + Math.sign(z) * t * 0.7], glint, 8);
+    box('rim-highlight', [w + t, 0.006, 0.006], [0, h + 0.002, z + Math.sign(z) * t * 0.7], glint, z < 0 ? 2 : 8);
     box('waterline', [w, 0.006, 0.005], [0, tank.waterY, z - Math.sign(z) * 0.005], glint, 5);
   }
   // Lower the substrate core below sandHeightAt()'s lowest trough (-0.033)

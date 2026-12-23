@@ -25,9 +25,9 @@ export function describeMoment(moment, fishById, { night = false } = {}) {
   if (moment.mood === 'cruise') {
     if (night && species === 'whisker') return say(3, `别的鱼慢下来了，${name}还在巡夜`);
     if (moment.speed > 0.62) return say(3, `${name}一口气横穿了整个水面`);
-    if (moment.height > 0.68) return say(2, `${name}贴着水面慢慢游`);
+    if (moment.height > 0.68) return say(2, `${name}贴着水面散步`);
     if (moment.height < 0.24) return say(2, `${name}贴着沙面巡游`);
-    return say(1, night ? `${name}在月光里慢慢游` : `${name}在水里慢慢游`);
+    return say(1, night ? `${name}在月光里静静游着` : `${name}正在水里四处逛逛`);
   }
   return null;
 }

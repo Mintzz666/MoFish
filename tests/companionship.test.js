@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dayPeriod, isLampOff, sceneCaption, solarTerm } from '../web/almanac.js';
+import { dateStamp, dayPeriod, isLampOff, sceneCaption, solarTerm } from '../web/almanac.js';
 import { FOOTPRINTS_KEY, anniversaries, createFootprints, describeBond } from '../web/milestones.js';
 import { createNowLine, describeMoment, pickMoment } from '../web/ui/now-line.js';
 
@@ -8,6 +8,11 @@ const memory = (initial = {}) => {
   const map = new Map(Object.entries(initial));
   return { getItem: (k) => map.has(k) ? map.get(k) : null, setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k), map };
 };
+
+test('photos are stamped with the local date and its solar term', () => {
+  assert.equal(dateStamp(new Date(2026, 11, 25, 9)), '2026.12.25 · 冬至');
+  assert.equal(dateStamp(new Date(2027, 1, 6, 23, 59)), '2027.02.06 · 立春');
+});
 
 test('solar terms land on their real calendar days', () => {
   // 公布的交节日期（北京时间）。允许相差一天，因为测试机器可能在别的时区。

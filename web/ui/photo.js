@@ -27,7 +27,7 @@ function photoCrop(frame, aspect) {
 
 /** Keep the selected crop ratio, with a bounded backing store on high-DPR devices. */
 export function composePostcard(frame, { doc = document, night = false, fishCount = 0, decorCount = 0,
-  aspect = 'original', caption = true } = {}) {
+  when = '', aspect = 'original', caption = true } = {}) {
   if (!frame || !Number.isFinite(frame.width) || !Number.isFinite(frame.height) || frame.width < 2 || frame.height < 2) {
     throw new Error('画面还没准备好，请等小鱼游起来后再试。');
   }
@@ -60,6 +60,11 @@ export function composePostcard(frame, { doc = document, night = false, fishCoun
   ctx.fillStyle = night ? '#b2c7b8' : '#526c60';
   ctx.font = `${Math.max(11, Math.round(size * 0.72))}px system-ui, "PingFang SC", sans-serif`;
   ctx.fillText(`${count(fishCount, 12)} 位小伙伴 · ${count(decorCount, 24)} 件造景 · ${night ? '月光' : '日光'}`, pad, height + pad + footer * 0.78);
+  if (when) { // 日后翻到这张照片，还记得是哪一天
+    ctx.textAlign = 'right';
+    ctx.fillText(when, card.width - pad, height + pad + footer * 0.42);
+    ctx.textAlign = 'left';
+  }
   return card;
 }
 

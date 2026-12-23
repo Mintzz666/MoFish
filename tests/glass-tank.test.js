@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createGlassTank, GLASS_THICKNESS, SUBSTRATE_DEPTH } from '../web/aquarium/glass.js';
-import { TANK, DEFAULT_VIEW, tankFitScale, pixelRatioFor } from '../web/aquarium/scene.js';
+import { TANK, DEFAULT_VIEW, closeDistance, tankFitScale, pixelRatioFor } from '../web/aquarium/scene.js';
 
 test('glass encloses the original interior on five sides and leaves the top open in both qualities', () => {
   for (const quality of ['high', 'low']) {
@@ -83,6 +83,26 @@ test('the default camera fits every outer glass corner and wastes little of the 
     }
     assert.ok(reach > 0.88, `the tank should fill the frame at aspect ${aspect}, reached ${reach.toFixed(2)}`);
   }
+});
+
+test('the close-up leaves room for a whole grown fish on a tall phone and stays near the glass on wide screens', () => {
+  const tan = Math.tan(THREE.MathUtils.degToRad(DEFAULT_VIEW.fov / 2));
+  const widthAt = (aspect, z) => 2 * (closeDistance(aspect) - z) * tan * aspect;
+  assert.ok(widthAt(390 / 844, 0) > 1.5, 'mid-water');
+  assert.ok(widthAt(390 / 844, 0.6) > 1.25, 'near the front pane, where fish come to look at you');
+  assert.ok(2 * (closeDistance(390 / 844) - TANK.depth / 2) * tan < TANK.height + 0.12, 'the pane still fills the screen from top to bottom');
+  for (const aspect of [1.2, 1.6, 2.2]) assert.ok(closeDistance(aspect) <= 3.35, 'landscape keeps the underwater look');
+  const steps = [0.4, 0.6, 0.7, 0.8, 0.9, 1, 1.6].map((a) => closeDistance(a));
+  assert.ok(steps.every((d, i) => i === 0 || d <= steps[i - 1] + 1e-9), 'rotating or resizing never jumps back and forth');
+});
+
+test('the rear glass is drawn before the water so its rim never shows through the reflective underside', () => {
+  const { group, panels } = createGlassTank(TANK, { quality: 'high' });
+  const water = 3;
+  const back = panels.find((p) => p.name === 'back'), front = panels.find((p) => p.name === 'front');
+  assert.ok(back.renderOrder < water && front.renderOrder > water);
+  const rims = group.children.filter((c) => c.name === 'rim-highlight');
+  assert.ok(rims.filter((c) => c.position.z < 0).every((c) => c.renderOrder < water));
 });
 
 test('resolution follows a pixel budget: crisp on a phone, bounded on a large screen', () => {

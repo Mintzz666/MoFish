@@ -36,7 +36,7 @@ let rendererRetry = 0;
 import { createView2D } from './view2d.js';
 import { createDecorHistory } from './decor-history.js';
 import { createGuestGrowthClock } from './guest-growth.js';
-import { isLampOff, sceneCaption } from './almanac.js';
+import { dateStamp, isLampOff, sceneCaption } from './almanac.js';
 import { describeDurability, readDurability } from './durability.js';
 import { anniversaries, createFootprints, describeBond } from './milestones.js';
 import { createSharingApi } from './cloud/sharing-api.js';
@@ -126,6 +126,7 @@ let lens='tank', feedPoint=false;
 function setLens(mode) {
   lens = viewMode==='3d' ? mode : 'tank';
   view?.frameView?.(lens,activeFishId);
+  document.body.dataset.lens=viewMode==='3d' ? lens : '';
   $('lens').hidden=!observationUI?.active||viewMode!=='3d';
   $('lens').textContent=lens==='tank'?'水下近景':lens==='fish'?'退出跟随':'看整缸';
 }
@@ -1078,7 +1079,7 @@ photoUI = createPhotoUI({
     if (editMode !== 'view' || switchingRenderer || !view?.captureFrame) throw new Error('先回到观赏画面，再留下这一刻。');
     return view.captureFrame();
   },
-  getContext: () => ({ night: lampOff(), fishCount: state.fish.length, decorCount: state.decor.length }),
+  getContext: () => ({ night: lampOff(), fishCount: state.fish.length, decorCount: state.decor.length, when: dateStamp() }),
   getScope: () => engine.generation,
   beforeOpen: prepareGalleryDialog,
   beforeCapture: async () => {

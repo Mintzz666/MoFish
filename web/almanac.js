@@ -44,6 +44,12 @@ const LINES = {
   late: ['夜深了，轻一点', '还没睡呀，陪你待一会儿', '水声很轻，早点休息']
 };
 
+/** 照片题字用的日期，例如「2026.12.22 · 冬至」。 */
+export function dateStamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}.${pad(date.getMonth() + 1)}.${pad(date.getDate())} · ${solarTerm(date).name}`;
+}
+
 /** 标题与副标题。同一天同一时段固定，不会每次刷新都换一句。 */
 export function sceneCaption(date = new Date()) {
   const term = solarTerm(date), period = dayPeriod(date);

@@ -50,6 +50,9 @@ test('postcard keeps all pixels, bounded dimensions and only non-identifying met
   const text = result.calls.filter(c=>c[0]==='text').map(c=>c[1]).join(' ');
   assert.match(text,/3 位小伙伴/);assert.match(text,/月光/);assert.doesNotMatch(text,/private-room|example|email/);
   assert.deepEqual(frame,{width:6000,height:4000});
+  const dated = composePostcard(frame,{doc:{createElement:canvas},when:'2026.12.22 · 冬至'});
+  const stamp = dated.calls.find(c=>c[0]==='text'&&c[1].includes('冬至'));
+  assert.ok(stamp[2]<=dated.width&&stamp[2]>dated.width/2,'the date sits on the right, inside the card');
 });
 test('postcard rejects empty and non-finite source frames', () => {
   for(const frame of [null,{width:0,height:3},{width:NaN,height:100}])assert.throws(()=>composePostcard(frame,{doc:{createElement:canvas}}),/画面/);

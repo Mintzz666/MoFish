@@ -39,6 +39,16 @@ export function feedingPoint(camera, u, v) {
   return target;
 }
 
+/**
+ * 「水下近景」离缸中心多远。横屏贴着前玻璃看；竖屏很窄，再贴近一条成鱼就占满画面，
+ * 所以退到前玻璃的整个高度刚好铺满屏幕，左右仍能放下一整条鱼。
+ */
+export function closeDistance(aspect, view = DEFAULT_VIEW) {
+  const wide = Math.min(3.35, 4.85 / Math.max(1.6, aspect));
+  const tall = TANK.depth / 2 + (TANK.height + 0.08) / 2 / Math.tan(THREE.MathUtils.degToRad(view.fov / 2));
+  return THREE.MathUtils.lerp(tall, wide, THREE.MathUtils.smoothstep(aspect, 0.6, 1));
+}
+
 /** 让整只玻璃缸刚好装进画面（四角不裁切，也不浪费边距），返回相对默认距离的倍数。 */
 export function tankFitScale(aspect, view = DEFAULT_VIEW) {
   const tan = Math.tan(THREE.MathUtils.degToRad(view.fov / 2));
@@ -197,9 +207,10 @@ const SURFACE_FRAG = `
       alpha = clamp(0.12 + fres * 0.5 + spark * 0.32, 0.0, 0.9);
     } else { // 从水下看：全反射，水面是一整片会晃动的银镜
       vec3 down = reflect(-view, -n);
-      float tilt = clamp(0.55 + down.y * 0.9 + (n.x + n.z) * 2.2, 0.0, 1.0);
-      color = mix(uDeep * 1.12, uShallow * 1.06, tilt) + uKey * spark * 0.62;
-      alpha = 0.88;
+      float open = smoothstep(0.05, 0.42, abs(view.y)); // 越贴着水面望过去，波纹挤得越密：远处收淡，免得碎成横条
+      float tilt = smoothstep(0.0, 1.0, 0.5 + down.y * 0.7 + (n.x + n.z) * mix(0.55, 1.5, open));
+      color = mix(uDeep * 1.2, uShallow * 1.04, mix(0.42, tilt, 0.45 + 0.55 * open)) + uKey * spark * mix(0.2, 0.55, open);
+      alpha = 0.97;
     }
     gl_FragColor = vec4(color, alpha);
     #include <colorspace_fragment>
@@ -715,7 +726,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
       centre.y+= ((follow?THREE.MathUtils.clamp(subject.y,.5,1.95):1.12)+driftY-centre.y)*rate;
       centre.z+= ((follow?subject.z:0)-centre.z)*rate;
     }
-    const distance=(follow?Math.max(1.5,subjectSize*1.9,(.6+subjectSize*2.1)/Math.max(.45,camera.aspect)):Math.min(3.35,4.85/Math.max(1.6,camera.aspect)))*closeZoom;
+    const distance=(follow?Math.max(1.5,subjectSize*1.9,(.6+subjectSize*2.1)/Math.max(.45,camera.aspect)):closeDistance(camera.aspect))*closeZoom;
     const closeZ=Math.max(1.44,centre.z+distance);
     camera.position.set(THREE.MathUtils.lerp(x,centre.x,blend),
       THREE.MathUtils.lerp(y,centre.y+.1,blend),THREE.MathUtils.lerp(z,closeZ,blend));
