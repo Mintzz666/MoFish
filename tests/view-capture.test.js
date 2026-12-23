@@ -38,7 +38,12 @@ function recordingCanvas(width = 320, height = 180) {
       assert.ok(coords.every(Number.isFinite));
       return { addColorStop(offset, color) { assert.ok(offset >= 0 && offset <= 1); assert.equal(typeof color, 'string'); } };
     },
-    drawImage(source, x, y) {
+    drawImage(source, x, y, ...rest) {
+      if (rest.length) { // painting a cached sprite or scenery layer, not copying a finished frame
+        assert.ok([x, y, ...rest].every(Number.isFinite));
+        surface.pixels = [++surface.paintCount, surface.width, surface.height];
+        return;
+      }
       assert.equal(x, 0); assert.equal(y, 0);
       surface.drawCalls.push({ source, x, y });
       surface.pixels = [...source.pixels];

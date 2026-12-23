@@ -1,17 +1,55 @@
-// 2D 降级渲染器：与 3D 读取同一份存档（同一批鱼、同一批造景、同一外观 seed）。
+// 2D 渲染器：与 3D 读取同一份存档、同一套游动逻辑和同一份像素底稿，再投影成平面。
 //
-// 用途：WebGL 不可用 / 上下文丢失 / 用户主动切到 2D / 低端设备省电。
-// 只做「看得懂、玩得动」：鱼、水草、石头、沉木、食物、水波、昼夜；
+// 用途：WebGL 不可用 / 上下文丢失 / 用户主动切到 2D / 低端设备省电。不下载 Three.js。
+// 以前 2D 里的鱼是另一种画法、另一套游动；现在是同一条像素鱼，作息、结伴和好奇心也一样。
 // 布景拖拽只在 3D 提供，2D 下会提示切回 3D 编辑（见 index.html 的提示）。
-import { FISH_TYPE_BY_ID, DECOR_KINDS } from './catalog.js';
-import { fishAppearance, decorAppearance, fishSizeFactor, fishProportions, mulberry32, hashSeed } from './model.js';
-import { angleDelta, turnToward, uprightFishPose } from './aquarium/sprite-motion.js';
+import { FISH_TYPE_BY_ID } from './catalog.js';
+import { fishAppearance, decorAppearance, fishSizeFactor, mulberry32, stageOf, temperament } from './model.js';
+import { uprightFishPose } from './aquarium/sprite-motion.js';
+import { advanceMotion, clamp, damp } from './aquarium/motion.js';
+import { beckon, createSwimmer, familiarity, setMood, stepSwimmer } from './aquarium/swim.js';
+import { STONE_TONES, TANK } from './aquarium/tank.js';
+import { WATER_TINTS, paintDistantGarden } from './aquarium/scene-palette.js';
+import { paintWaterTexture } from './aquarium/water-texture.js';
 import { drawCoverImage, isDefaultBackdrop, normalizeBackdrop, paintPresetBackdrop } from './aquarium/backdrop.js';
+import { flattenFish, mixHex, sketchFish } from './fish-voxels.js';
 import { createRenderPolicy } from './render-policy.js';
 import { copyCanvasFrame } from './capture-frame.js';
 
 const TAU = Math.PI * 2;
-const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+const MAX_FOOD = 40;
+// 水面、沙面在画布上的高度比例；鱼只在中间的水层活动。
+const SURFACE = 0.1, SAND = 0.84, LAYER = { top: 0.22, bottom: 0.82 };
+
+/** 一条鱼的平面精灵：按设备像素画一次，之后每帧只贴图。 */
+function paintSprite(appearance, cell) {
+  const flat = flattenFish(sketchFish(appearance));
+  const all = [...flat.tail, ...flat.fins, ...flat.body, ...flat.pectoral];
+  const minX = Math.min(...all.map((c) => c.x)), maxX = Math.max(...all.map((c) => c.x));
+  const minY = Math.min(...all.map((c) => c.y)), maxY = Math.max(...all.map((c) => c.y));
+  const canvas = document.createElement('canvas');
+  canvas.width = (maxX - minX + 1) * cell;
+  canvas.height = (maxY - minY + 1) * cell;
+  const ctx = canvas.getContext('2d');
+  const draw = (cells, alpha) => {
+    for (const c of cells) {
+      ctx.globalAlpha = alpha(c);
+      ctx.fillStyle = c.color;
+      ctx.fillRect((c.x - minX) * cell, (maxY - c.y) * cell, cell, cell);
+    }
+  };
+  draw(flat.tail, (c) => 0.94 - (c.weight || 0) * 0.32);
+  draw(flat.fins, (c) => 0.94 - (c.weight || 0) * 0.32);
+  draw(flat.body, () => 1);
+  draw(flat.pectoral, () => 0.86);
+  ctx.globalAlpha = 1;
+  for (const g of flat.glints) {
+    const s = g.size * cell;
+    ctx.fillStyle = g.color;
+    ctx.fillRect((g.x - minX) * cell - s / 2, (maxY + 1 - g.y) * cell - s / 2, s, s);
+  }
+  return { canvas, cell, minX, maxY, columns: maxX - minX + 1, height: canvas.height, cols: flat.cols, rows: flat.rows };
+}
 
 export function createView2D({
   canvas,
@@ -32,6 +70,7 @@ export function createView2D({
   let dpr = 1;
   let raf = null;
   let last = 0;
+  let clock = 0;
   let paused = false;
   let disposed = false;
   let contextLost = false;
@@ -44,7 +83,8 @@ export function createView2D({
   renderPolicy.setQualityPolicy(quality);
   const listenerController = new AbortController();
   const agents = new Map();
-  const agentList = [];
+  let swimmers = [];
+  let obstacles = [];
   const fishDrawList = [];
   const decorDrawList = [];
   const decorCache = new Map();
@@ -56,74 +96,88 @@ export function createView2D({
   let backdropCanvas = null;
   let backdropReady = false;
   let backdropSerial = 0;
+  let presetId = 'default';
+  let scenery = null, sceneryKey = '';
+  let caustics = null;
 
   const now = () => globalThis.performance?.now?.() ?? Date.now();
+  const unit = () => Math.min(W / TANK.width, H * (SAND - SURFACE) / TANK.waterY * 1.12);
+
+  // ---------------------------------------------------------------- 水里的坐标 ↔ 画布像素
+  const toX = (x, z = 0) => W / 2 + x / (TANK.width / 2) * (W / 2 - 18) * (1 + z * 0.03);
+  const toY = (y, z = 0) => H * (SAND - y / TANK.waterY * (SAND - SURFACE) + z * 0.012);
+  const fromX = (px) => clamp((px - W / 2) / (W / 2 - 18), -0.96, 0.96) * TANK.width / 2;
+  const fromY = (py) => clamp((SAND - py / H) / (SAND - SURFACE), 0.05, 0.97) * TANK.waterY;
 
   function resize() {
     hasRenderedFrame = false; // Assigning the backing size clears even an unchanged canvas.
     const rect = canvas.getBoundingClientRect();
-    const nextW = Math.max(2, rect.width), nextH = Math.max(2, rect.height);
-    if (nextW !== W || nextH !== H) {
-      const sx = nextW / W, sy = nextH / H;
-      for (const agent of agentList) {
-        agent.x *= sx; agent.y *= sy;
-        if (agent.wanderTarget) { agent.wanderTarget.x *= sx; agent.wanderTarget.y *= sy; }
-      }
-      for (const point of [...foods,...ripples]) { point.x *= sx; point.y *= sy; }
-    }
-    W = nextW;
-    H = nextH;
-    const cap = [1, 1.25, 2][renderPolicy.effectsLevel] ?? 2;
+    W = Math.max(2, rect.width);
+    H = Math.max(2, rect.height);
+    const cap = [1, 1.5, 2][renderPolicy.effectsLevel] ?? 2;
     dpr = Math.min(window.devicePixelRatio || 1, cap);
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    placeFish();
   }
 
   function setState(next) {
     hasRenderedFrame = false; // Never capture pixels belonging to a previous aquarium/state.
     state = next;
     const seen = new Set();
-    agentList.length = 0;
-    fishDrawList.length = 0;
+    const crowd = 1 - 0.15 * clamp((next.fish.length - 4) / 8, 0, 1);
     next.fish.forEach((fish, index) => {
       seen.add(fish.id);
+      const type = FISH_TYPE_BY_ID[fish.species] || FISH_TYPE_BY_ID.sunset;
+      const appearance = fishAppearance(fish);
+      const size = type.body.len * appearance.lenScale * (0.27 + 1.27 * fishSizeFactor(fish.growth)) * crowd * (1 - 0.16 * clamp((type.body.depth - 0.55) / 0.4, 0, 1));
       let agent = agents.get(fish.id);
       if (!agent) {
+        const slot = next.fish.length < 2 ? 0.5 : index / (next.fish.length - 1);
+        const x = (slot - 0.5) * TANK.width * 0.74;
         agent = {
-          id: fish.id,
-          x: W * (0.14 + 0.72 * (next.fish.length < 2 ? 0.5 : index / (next.fish.length - 1))),
-          y: H * (0.34 + (index % 3) * 0.12),
-          angle: Math.random() * TAU,
-          speed: 20,
-          phase: Math.random() * TAU,
-          greetAt: -Infinity,
-          bend: 0,
-          wanderTarget: null,
-          wanderUntil: 0,
-          fish
+          id: fish.id, x: 0, y: 0, spriteKey: '', sprite: null,
+          swimmer: createSwimmer({
+            id: fish.id, type, traits: temperament(fish), size, x, z: ((index * 0.618) % 1 - 0.5) * 1.2,
+            y: 0.5 + type.motion.depthBias * (TANK.waterY - 1.1) + ((index % 3) - 1) * 0.12,
+            yaw: (x > 0 ? Math.PI : 0) + (Math.random() - 0.5) * 0.4, phase: appearance.phase, meals: fish.meals
+          })
         };
         agents.set(fish.id, agent);
       }
       agent.fish = fish;
-      agent.appearance = fishAppearance(fish);
-      const type = FISH_TYPE_BY_ID[fish.species] || FISH_TYPE_BY_ID.sunset;
-      agent.baseSpeed = type.motion.speed * 46;
-      agent.turnRate = type.motion.turn;
-      agent.wag = type.motion.wag;
-      agentList.push(agent);
-      fishDrawList.push(agent);
+      agent.appearance = appearance;
+      agent.targetSize = size;
+      agent.spriteKey = `${type.id}:${fish.look?.seed}:${stageOf(fish.growth).index}:${Math.round(fish.growth * 25)}`;
+      const { swimmer } = agent;
+      swimmer.type = type;
+      swimmer.traits = temperament(fish);
+      swimmer.meals = fish.meals;
+      swimmer.baseSpeed = type.motion.speed * (0.6 + 0.24 * swimmer.traits.pace) * appearance.tempo;
     });
     for (const [id] of agents) if (!seen.has(id)) agents.delete(id);
+    swimmers = [...agents.values()].map((agent) => agent.swimmer);
+    fishDrawList.length = 0;
+    fishDrawList.push(...agents.values());
     decorDrawList.length = 0;
     decorDrawList.push(...(next.decor || []));
     decorDrawList.sort((a, b) => a.z - b.z);
+    obstacles = decorDrawList.map((item) => {
+      const a = decorAppearance(item.kind, item.type, item.seed);
+      const height = (a?.params.height || 0.5) * item.scale * (item.kind === 'rock' ? 0.5 : 0.9);
+      return {
+        id: item.id, kind: item.kind, type: item.type, solid: item.kind !== 'plant', x: (item.x - 0.5) * TANK.width * 0.9, z: (item.z - 0.5) * TANK.depth * 0.82,
+        radius: item.kind === 'rock' ? (a?.params.size || 0.4) * 0.6 * item.scale : 0.24 * item.scale, height, top: height + 0.05
+      };
+    });
     const liveDecor = new Set(decorDrawList.filter((item) => item.kind === 'rock' || item.kind === 'wood').map((item) => item.id));
     for (const [id, entry] of decorCache) if (!liveDecor.has(id)) decorCache.delete(id);
     for (const item of decorDrawList) {
       const entry = decorCache.get(item.id);
       if (entry && entry.signature !== `${item.kind}:${item.type}:${item.seed}`) decorCache.delete(item.id);
     }
+    placeFish();
   }
 
   function setNight(on) {
@@ -144,6 +198,8 @@ export function createView2D({
     const next = normalizeBackdrop(pref);
     const serial = ++backdropSerial;
     hasRenderedFrame = false;
+    sceneryKey = '';
+    presetId = next.kind === 'preset' ? next.presetId : 'default';
     if (isDefaultBackdrop(next)) {
       backdropReady = false;
       return;
@@ -162,31 +218,36 @@ export function createView2D({
       if (disposed || serial !== backdropSerial) return;
       backdropReady = drawCoverImage(bctx, img, surface.width, surface.height);
       hasRenderedFrame = false;
+      sceneryKey = '';
     };
     img.onerror = () => {
       if (disposed || serial !== backdropSerial) return;
       backdropReady = false;
       hasRenderedFrame = false;
+      sceneryKey = '';
     };
     img.src = next.dataUrl;
   }
 
-  function spawnFood(x, y, count = 5) {
+  function spawnFood(px, py, count = 5) {
     if (!canFeed()) return false;
     notifyInteraction();
-    const b = bounds();
+    const x = fromX(px), y = Math.min(fromY(py), TANK.waterY - 0.1);
     for (let i = 0; i < count; i += 1) {
       foods.push({
-        x: clamp(x + (Math.random() - 0.5) * 26, b.left, b.right),
-        y: clamp(y + (Math.random() - 0.5) * 10, b.top, b.bottom),
-        vy: 9 + Math.random() * 6,
-        age: 0
+        x: clamp(x + (Math.random() - 0.5) * 0.34, -TANK.width / 2 + 0.2, TANK.width / 2 - 0.2),
+        y: y + (Math.random() - 0.5) * 0.06, z: (Math.random() - 0.5) * 0.7,
+        vy: -(0.045 + Math.random() * 0.03), phase: Math.random() * TAU, age: 0
       });
     }
-    if (foods.length > 40) foods.splice(0, foods.length - 40);
-    if (ripples.length >= 8) ripples.shift();
-    ripples.push({ x, y, age: 0 });
+    if (foods.length > MAX_FOOD) foods.splice(0, foods.length - MAX_FOOD);
+    addRipple(px, H * SURFACE);
     return true;
+  }
+
+  function addRipple(x, y) {
+    if (ripples.length >= 8) ripples.shift();
+    ripples.push({ x: x / W, y: y / H, age: 0 });
   }
 
   function notifyInteraction() {
@@ -208,124 +269,40 @@ export function createView2D({
     if (Object.hasOwn(activity, 'visible')) requestedVisible = Boolean(activity.visible);
     renderPolicy.setActivity({
       visible: requestedVisible && !paused && !disposed,
-      ...(Object.hasOwn(activity, 'interacting') ? { interacting: activity.interacting } : {})
+      ...(Object.hasOwn(activity, 'interacting') ? { interacting: activity.interacting } : {}),
+      ...(Object.hasOwn(activity, 'watching') ? { watching: activity.watching } : {})
     });
     if (requestedVisible && !paused && !disposed) start();
     else stop();
   }
 
-  /** 鱼在 2D 里的可用水层：上留水面、下留沙面与前景水草。 */
-  function bounds() {
-    return { top: H * 0.22, bottom: H * 0.82, left: 18, right: W - 18 };
-  }
+  // ---------------------------------------------------------------- 游动
+  const environment = {
+    halfW: TANK.width / 2, halfD: TANK.depth / 2, waterY: TANK.waterY, floorAt: () => 0.1,
+    foods, get obstacles() { return obstacles; }, get night() { return nightMix; }, calm: reduceMotion, lure: null, viewerX: 0
+  };
 
-  function chooseWanderTarget(agent, b, t) {
-    const width = b.right - b.left;
-    const height = b.bottom - b.top;
-    const insetX = Math.min(72, width * 0.15);
-    const minX = b.left + insetX;
-    const maxX = b.right - insetX;
-    const middle = clamp((b.left + b.right) * 0.5, minX, maxX);
-    const splitPad = Math.min(38, width * 0.07);
-    const targetMinX = agent.x < middle ? Math.min(maxX, middle + splitPad) : minX;
-    const targetMaxX = agent.x < middle ? maxX : Math.max(minX, middle - splitPad);
-    const insetY = Math.min(42, height * 0.16);
-    const minY = b.top + insetY;
-    const maxY = b.bottom - insetY;
-    agent.wanderTarget = {
-      x: targetMinX + Math.random() * Math.max(0, targetMaxX - targetMinX),
-      y: minY + Math.random() * Math.max(0, maxY - minY)
-    };
-    agent.wanderUntil = t + 8 + Math.random() * 4;
-  }
-
-  function update(dt, t) {
-    const b = bounds();
-    const list = agentList;
-    const speedScale = reduceMotion ? 0.55 : 1;
-    for (const agent of list) {
-      const fish = agent.fish;
-      let target = null;
-      let best = Infinity;
-      for (const food of foods) {
-        const d = Math.hypot(food.x - agent.x, food.y - agent.y);
-        if (d < best) { best = d; target = food; }
-      }
-      let desired;
-      let speed = agent.baseSpeed;
-      const chasing = Boolean(target && best < 260);
-      if (chasing) {
-        desired = Math.atan2(target.y - agent.y, target.x - agent.x);
-        speed = agent.baseSpeed * 1.8;
-        if (best < 14) {
-          const index = foods.indexOf(target);
-          if (index >= 0) foods.splice(index, 1);
-          onEat(fish.id, { x: target.x, y: target.y });
-        }
-      } else {
-        const distance = agent.wanderTarget
-          ? Math.hypot(agent.wanderTarget.x - agent.x, agent.wanderTarget.y - agent.y)
-          : Infinity;
-        if (!agent.wanderTarget || distance < 42 || t >= agent.wanderUntil) chooseWanderTarget(agent, b, t);
-        desired = Math.atan2(agent.wanderTarget.y - agent.y, agent.wanderTarget.x - agent.x);
-        agent.phase += dt * 0.22;
-        speed = agent.baseSpeed * (0.92 + 0.08 * Math.sin(t * 0.28 + agent.phase));
-        speed *= clamp(distance / 110, 0.58, 1);
-      }
-
-      let steerX = Math.cos(desired);
-      let steerY = Math.sin(desired);
-      if (!chasing) {
-        const marginX = Math.min(72, (b.right - b.left) * 0.22);
-        const marginY = Math.min(46, (b.bottom - b.top) * 0.24);
-        if (agent.x < b.left + marginX) steerX += (1 - (agent.x - b.left) / marginX) * 2.2;
-        if (agent.x > b.right - marginX) steerX -= (1 - (b.right - agent.x) / marginX) * 2.2;
-        if (agent.y < b.top + marginY) steerY += (1 - (agent.y - b.top) / marginY) * 2;
-        if (agent.y > b.bottom - marginY) steerY -= (1 - (b.bottom - agent.y) / marginY) * 2;
-      }
-
-      // Give nearby fish and low hardscape a gentle berth without snapping the heading.
-      for (const other of list) {
-        if (other === agent) continue;
-        const dx = agent.x - other.x;
-        const dy = agent.y - other.y;
-        const d = Math.hypot(dx, dy);
-        if (d < 30 && d > 0.001) {
-          const strength = (30 - d) / 30;
-          steerX += (dx / d) * strength * 0.9;
-          steerY += (dy / d) * strength * 0.9;
-        }
-      }
-      if (!chasing) {
-        for (const item of state?.decor || []) {
-          if (item.kind === 'plant') continue;
-          const cx = item.x * W;
-          const clearance = (item.kind === 'rock' ? 46 : 60) * item.scale + 18;
-          const dx = agent.x - cx;
-          const lower = clamp((agent.y - (b.bottom - 112)) / 112, 0, 1);
-          const strength = clamp((clearance - Math.abs(dx)) / clearance, 0, 1) * lower;
-          if (strength > 0) {
-            steerX += Math.sign(dx) * strength * 1.1;
-            steerY -= strength * 1.5;
-          }
-        }
-      }
-      desired = Math.atan2(steerY, steerX);
-      const nextAngle = turnToward(agent.angle, desired, agent.turnRate * dt);
-      const turn = angleDelta(agent.angle, nextAngle);
-      agent.angle = nextAngle;
-      agent.bend += (clamp(turn / Math.max(dt, 0.001) / 3, -1, 1) - agent.bend) * Math.min(1, dt * 5);
-      agent.speed += (speed * speedScale - agent.speed) * Math.min(1, dt * 2);
-      agent.x += Math.cos(agent.angle) * agent.speed * dt;
-      agent.y += Math.sin(agent.angle) * agent.speed * dt;
-      agent.x = clamp(agent.x, b.left, b.right);
-      agent.y = clamp(agent.y, b.top, b.bottom);
+  function placeFish() {
+    for (const agent of agents.values()) {
+      agent.x = clamp(toX(agent.swimmer.x, agent.swimmer.z), 18, W - 18);
+      agent.y = clamp(toY(agent.swimmer.y, agent.swimmer.z), H * LAYER.top, H * LAYER.bottom);
     }
+  }
+
+  function update(dt) {
+    for (const swimmer of swimmers) {
+      const eaten = stepSwimmer(swimmer, swimmers, environment, dt);
+      if (!eaten) continue;
+      const index = foods.indexOf(eaten);
+      if (index >= 0) foods.splice(index, 1);
+      onEat(swimmer.id, { x: eaten.x, y: eaten.y });
+    }
+    for (const agent of agents.values()) agent.swimmer.size = damp(agent.swimmer.size, agent.targetSize, 1.2, dt);
     for (let i = foods.length - 1; i >= 0; i -= 1) {
       const food = foods[i];
       food.age += dt;
-      food.y += food.vy * dt;
-      if (food.y > b.bottom + 10 || food.age > 30) foods.splice(i, 1);
+      food.y = Math.max(0.05, food.y + food.vy * dt);
+      if (food.age > 30) foods.splice(i, 1);
     }
     for (let i = ripples.length - 1; i >= 0; i -= 1) {
       ripples[i].age += dt;
@@ -334,111 +311,133 @@ export function createView2D({
   }
 
   // ---------------------------------------------------------------- 绘制
-  function drawBackground(t) {
-    const motionScale = reduceMotion ? 0.18 : 1;
-    const nightK = nightMix;
-    const mix = (a, b) => `rgb(${Math.round(a[0] + (b[0] - a[0]) * nightK)},${Math.round(a[1] + (b[1] - a[1]) * nightK)},${Math.round(a[2] + (b[2] - a[2]) * nightK)})`;
-    if (backdropReady && backdropCanvas) {
-      drawCoverImage(ctx, backdropCanvas, W, H);
-      if (nightK < 0.99) {
-        ctx.fillStyle = `rgba(176, 220, 214, ${0.14 * (1 - nightK)})`;
-        ctx.fillRect(0, 0, W, H);
-      }
-      if (nightK > 0.005) {
-        ctx.fillStyle = `rgba(11, 27, 34, ${nightK * 0.56})`;
-        ctx.fillRect(0, 0, W, H);
-      }
-    } else {
-      const bg = ctx.createLinearGradient(0, 0, 0, H);
-      bg.addColorStop(0, mix([194, 225, 211], [17, 36, 43]));
-      bg.addColorStop(0.55, mix([153, 197, 184], [14, 32, 38]));
-      bg.addColorStop(1, mix([112, 164, 148], [10, 26, 31]));
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, W, H);
-    }
+  function sandEdge(g, offset = 0) {
+    const y = H * SAND + offset;
+    g.moveTo(0, y);
+    g.bezierCurveTo(W * 0.3, y - 14, W * 0.66, y + 8, W, y - 6);
+  }
 
-    // Soft daylight bands keep the water clear without a glossy beam effect.
-    for (let i = 0; i < 3; i += 1) {
-      const x = W * (0.18 + i * 0.3) + Math.sin(t * 0.1 * motionScale + i) * 10;
-      const g = ctx.createLinearGradient(x, 0, x + 42, H);
-      g.addColorStop(0, `rgba(255,252,238,${0.075 * (1 - nightMix * 0.55)})`);
+  /** 不动的部分（水色、远景、沙地）画进离屏画布，尺寸、昼夜或背景变化时才重画。 */
+  function paintScenery() {
+    const key = `${canvas.width}x${canvas.height}:${nightMix.toFixed(2)}:${presetId}:${backdropReady}`;
+    if (scenery && sceneryKey === key) return;
+    scenery ||= document.createElement('canvas');
+    scenery.width = canvas.width;
+    scenery.height = canvas.height;
+    const g = scenery.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const tint = WATER_TINTS[presetId] || WATER_TINTS.default;
+    const deep = mixHex(tint.day[0], tint.night[0], nightMix), shallow = mixHex(tint.day[1], tint.night[1], nightMix);
+    if (backdropReady && backdropCanvas) {
+      drawCoverImage(g, backdropCanvas, W, H);
+      g.globalAlpha = 0.18 + nightMix * 0.5;
+      g.fillStyle = deep;
+      g.fillRect(0, 0, W, H);
+      g.globalAlpha = 1;
+    } else {
+      const water = g.createLinearGradient(0, 0, 0, H);
+      water.addColorStop(0, shallow);
+      water.addColorStop(0.45, mixHex(shallow, deep, 0.5));
+      water.addColorStop(1, deep);
+      g.fillStyle = water;
+      g.fillRect(0, 0, W, H);
+      g.globalAlpha = 1 - nightMix * 0.6;
+      paintDistantGarden(g, W, H * SAND);
+      g.globalAlpha = 1;
+    }
+    const sand = g.createLinearGradient(0, H * SAND - 16, 0, H);
+    sand.addColorStop(0, mixHex('#e6d6b8', '#566a75', nightMix));
+    sand.addColorStop(1, mixHex('#bfa987', '#33454f', nightMix));
+    g.fillStyle = sand;
+    g.beginPath();
+    sandEdge(g);
+    g.lineTo(W, H);
+    g.lineTo(0, H);
+    g.fill();
+    const grain = mulberry32(2481);
+    g.fillStyle = mixHex('#8f7c5c', '#22323a', nightMix);
+    for (let i = 0; i < 90; i += 1) {
+      const x = grain() * W, y = H * SAND + 8 + grain() * Math.max(1, H * (1 - SAND) - 10), size = 0.5 + grain() * 1.1;
+      g.globalAlpha = 0.12 + grain() * 0.2;
+      g.beginPath();
+      g.arc(x, y, size, 0, TAU);
+      g.fill();
+    }
+    g.globalAlpha = 1;
+    sceneryKey = key;
+  }
+
+  function causticPattern() {
+    if (caustics || !ctx.createPattern || typeof document.createElement !== 'function') return caustics;
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = 128;
+    const g = tile.getContext('2d');
+    if (!g?.createImageData) return null;
+    const source = paintWaterTexture(128, 220), image = g.createImageData(128, 128);
+    for (let i = 0; i < 128 * 128; i += 1) {
+      image.data[i * 4] = 255; image.data[i * 4 + 1] = 250; image.data[i * 4 + 2] = 222;
+      image.data[i * 4 + 3] = Math.max(0, source[i * 2] - 96) * 1.5;
+    }
+    g.putImageData(image, 0, 0);
+    caustics = ctx.createPattern(tile, 'repeat');
+    return caustics;
+  }
+
+  function drawLight(t) {
+    const flow = t * (reduceMotion ? 0.2 : 1);
+    for (let i = 0; i < 4; i += 1) {
+      const x = W * (0.12 + i * 0.24) + Math.sin(flow * 0.09 + i * 1.9) * W * 0.03, spread = W * (0.03 + (i % 2) * 0.02);
+      const from = H * SURFACE * 0.62;
+      const g = ctx.createLinearGradient(0, from, 0, H * SAND);
+      g.addColorStop(0, 'rgba(255,252,232,0)');
+      g.addColorStop(0.14, `rgba(255,252,232,${(0.13 + Math.sin(flow * 0.21 + i * 2.3) * 0.04) * (1 - nightMix * 0.55)})`);
       g.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(x - 14, 0);
-      ctx.lineTo(x + 14, 0);
-      ctx.lineTo(x + 72, H);
-      ctx.lineTo(x - 28, H);
+      ctx.moveTo(x - spread * 0.4, from);
+      ctx.lineTo(x + spread * 0.4, from);
+      ctx.lineTo(x - W * 0.07 + spread, H * SAND);
+      ctx.lineTo(x - W * 0.07 - spread, H * SAND);
       ctx.fill();
     }
-    // A narrow surface glint and a few broken reflections.
-    ctx.strokeStyle = `rgba(255,255,255,${0.24 * (1 - nightMix * 0.4)})`;
-    ctx.lineWidth = 1;
-    for (let i = 0; i < 2; i += 1) {
+    const pattern = renderPolicy.effectsLevel > 0 ? causticPattern() : null;
+    if (pattern?.setTransform && typeof DOMMatrix === 'function') {
+      ctx.save();
       ctx.beginPath();
-      for (let x = 0; x <= W; x += 14) {
-        const y = 13 + i * 6 + Math.sin(x * 0.018 + t * (0.7 + i * 0.16) * motionScale) * 1.5;
-        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.strokeStyle = `rgba(244, 251, 234, ${0.12 * (1 - nightMix * 0.45)})`;
-    for (let i = 0; i < 7; i += 1) {
-      const x = ((i * 149 + t * 7 * motionScale) % (W + 60)) - 30;
-      const y = 34 + (i % 4) * 17;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.quadraticCurveTo(x + 12, y - 2, x + 28, y);
-      ctx.stroke();
-    }
-    // 沙面
-    const sandY = H * 0.84;
-    const sand = ctx.createLinearGradient(0, sandY - 16, 0, H);
-    sand.addColorStop(0, mix([203, 184, 143], [58, 64, 56]));
-    sand.addColorStop(1, mix([158, 141, 106], [36, 44, 42]));
-    ctx.fillStyle = sand;
-    ctx.beginPath();
-    ctx.moveTo(0, sandY);
-    ctx.bezierCurveTo(W * 0.3, sandY - 14, W * 0.66, sandY + 8, W, sandY - 6);
-    ctx.lineTo(W, H);
-    ctx.lineTo(0, H);
-    ctx.fill();
-    ctx.strokeStyle = `rgba(105, 111, 81, ${0.24 * (1 - nightMix * 0.35)})`;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, sandY + 1);
-    ctx.bezierCurveTo(W * 0.3, sandY - 13, W * 0.66, sandY + 9, W, sandY - 5);
-    ctx.stroke();
-    const grain = mulberry32(2481);
-    ctx.fillStyle = `rgba(103, 91, 62, ${0.22 * (1 - nightMix * 0.5)})`;
-    for (let i = 0; i < 38; i += 1) {
-      const x = grain() * W;
-      const y = sandY + 8 + grain() * Math.max(1, H - sandY - 10);
-      const size = 0.6 + grain() * 0.75;
-      ctx.beginPath();
-      ctx.arc(x, y, size, 0, TAU);
-      ctx.fill();
-    }
-    // 水面焦散（极轻）
-    if (!reduceMotion) {
-      ctx.globalAlpha = 0.06 * (1 - nightMix * 0.5);
-      ctx.strokeStyle = '#f4f8d8';
-      for (let i = 0; i < 7; i += 1) {
-        const x = ((i * 173 + t * 12) % (W + 80)) - 40;
-        ctx.beginPath();
-        ctx.ellipse(x, sandY + 12 + (i % 3) * 9, 30 + (i % 4) * 8, 5, 0.2, 0, TAU);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
+      sandEdge(ctx, 4);
+      ctx.lineTo(W, H);
+      ctx.lineTo(0, H);
+      ctx.clip();
+      ctx.globalAlpha = 0.22 * (1 - nightMix * 0.5);
+      pattern.setTransform(new DOMMatrix([2.4, 0, 0, 0.62, flow * 5, flow * 1.4]));
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, H * SAND - 16, W, H * (1 - SAND) + 16);
+      ctx.restore();
     }
   }
 
-  // Project each root onto the same curved sand edge used in drawBackground.
+  function drawSurface(t) {
+    const flow = t * (reduceMotion ? 0.2 : 1), y = H * SURFACE * 0.62;
+    const line = (offset, alpha, width, speed) => {
+      ctx.strokeStyle = `rgba(255,255,255,${alpha * (1 - nightMix * 0.45)})`;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let x = 0; x <= W + 12; x += 12) {
+        const at = y + offset + Math.sin(x * 0.016 + flow * speed) * 1.8 + Math.sin(x * 0.041 - flow * speed * 1.4) * 0.9;
+        if (x === 0) ctx.moveTo(x, at); else ctx.lineTo(x, at);
+      }
+      ctx.stroke();
+    };
+    line(0, 0.5, 1.6, 0.8);
+    line(6, 0.18, 1, 0.62);
+  }
+
+  // Project each root onto the same curved sand edge used by the scenery.
   function substrateY(item) {
     const x = clamp(item.x, 0, 1);
     const t = x + .1 * x * (1 - x) * (1 - 2 * x);
     const wave = -42 * (1-t)**2 * t + 24 * (1-t) * t*t - 6 * t**3;
-    return H * .84 + wave + 3 + item.z * Math.min(24, H * .075);
+    return H * SAND + wave + 3 + item.z * Math.min(24, H * .075);
   }
 
   function drawPlant(item, t) {
@@ -493,6 +492,22 @@ export function createView2D({
         ctx.rotate(lean);
         drawLeaf(length, length * 0.34, i % 3 === 0 ? highlight : a.color, 0.84 + rnd() * 0.16);
         ctx.restore();
+      }
+    } else if (a.shape === 'blade') {
+      const blades = Math.max(9, Math.min(16, Math.round((a.params.blades || 16) * 0.7)));
+      for (let i = 0; i < blades; i += 1) {
+        const u = blades === 1 ? 0 : i / (blades - 1) - 0.5;
+        const height = (a.params.height || 1) * 118 * scale * (0.6 + rnd() * 0.44);
+        const lean = u * 62 * scale + (rnd() - 0.5) * 22 * scale + sway * (0.8 + rnd() * 0.7);
+        const width = (3.4 + rnd() * 2) * scale;
+        ctx.globalAlpha = 0.94;
+        ctx.fillStyle = i % 3 === 0 ? highlight : i % 3 === 1 ? a.color : a.shade;
+        ctx.beginPath();
+        ctx.moveTo(u * 22 * scale - width / 2, 0);
+        ctx.bezierCurveTo(u * 26 * scale - width / 2, -height * 0.42, lean * 0.55 - width / 2, -height * 0.78, lean, -height);
+        ctx.bezierCurveTo(lean * 0.55 + width / 2, -height * 0.76, u * 26 * scale + width / 2, -height * 0.4, u * 22 * scale + width / 2, 0);
+        ctx.closePath();
+        ctx.fill();
       }
     } else if (a.shape === 'rosette') {
       const leaves = Math.max(8, Math.min(14, Math.round(a.params.leaves || 10)));
@@ -582,8 +597,11 @@ export function createView2D({
       return entry;
     }
     decorCache.delete(item.id);
-    const a = decorAppearance(item.kind, item.type, item.seed);
-    if (!a) return null;
+    const source = decorAppearance(item.kind, item.type, item.seed);
+    if (!source) return null;
+    // 与 3D 相同的石色：偏灰、不塑料
+    const [gray, tone] = item.kind === 'rock' ? STONE_TONES[source.shape] || [0, '#8f8f88'] : [0, '#8f8f88'];
+    const a = { ...source, color: mixHex(source.color, tone, gray), highlight: mixHex(source.highlight, tone, gray * 0.7) };
     if (item.kind === 'rock') {
       const path = new Path2D();
       if (a.shape === 'layered') {
@@ -695,127 +713,42 @@ export function createView2D({
     ctx.restore();
   }
 
-  function drawFish(agent, t) {
-    const a = agent.appearance;
-    const type = FISH_TYPE_BY_ID[agent.fish.species] || FISH_TYPE_BY_ID.sunset;
-    const props = fishProportions(agent.fish.growth);
-    const size = fishSizeFactor(agent.fish.growth);
-    const scale = Math.min(W * .175, Math.max(32, H * .135)) * (type.body.len / .62) * (.33 + .74 * size) * a.lenScale;
-    const bodyLen = scale * 1.5;
-    const depth = type.body.depth * bodyLen;
-    const swimMotion = reduceMotion ? 0.38 : 1;
-    // An untouched fish starts at -Infinity; sin(Infinity) * 0 is still NaN
-    // and silently invalidates the Canvas transform before its first greeting.
-    const greetAge = Number.isFinite(agent.greetAt) ? t - agent.greetAt : -1;
-    const greetPulse = greetAge >= 0 && greetAge < 1.4 ? Math.sin((1 - greetAge / 1.4) * Math.PI * 0.5) : 0;
-    const wiggle = Math.sin(t * (2.2 + type.motion.freq) * swimMotion + a.phase) * type.motion.wag * swimMotion
-      + Math.sin(greetAge * 8) * greetPulse * 0.12;
-    const pose = uprightFishPose(agent.angle);
-    ctx.save();
-    ctx.translate(agent.x, agent.y - Math.sin(greetAge * 7) * greetPulse * 1.2);
-    ctx.rotate(pose.tilt);
-    ctx.scale(pose.flipX ? -1 : 1, 1);
-    ctx.globalAlpha = isNight ? 0.88 : 0.96;
-
-    // 尾鳍
-    ctx.fillStyle = a.fin;
-    ctx.beginPath();
-    const tail = type.fins.tail;
-    const tailLen = bodyLen * (type.fins.tailSize || 0.4) * props.fin;
-    ctx.moveTo(-bodyLen * 0.46, 0);
-    if (tail === 'fork') {
-      ctx.quadraticCurveTo(-bodyLen * 0.7, -depth * 0.2 + wiggle * 2, -bodyLen * 0.46 - tailLen, -depth * 0.46);
-      ctx.quadraticCurveTo(-bodyLen * 0.6, 0, -bodyLen * 0.46 - tailLen, depth * 0.46);
-    } else if (tail === 'veil') {
-      ctx.quadraticCurveTo(-bodyLen * 0.8, -depth * 0.5 + wiggle * 3, -bodyLen * 0.5 - tailLen, -depth * 0.62);
-      ctx.quadraticCurveTo(-bodyLen * 0.62, 0, -bodyLen * 0.5 - tailLen, depth * 0.62);
-    } else {
-      ctx.quadraticCurveTo(-bodyLen * 0.7, -depth * 0.5 + wiggle * 2, -bodyLen * 0.5 - tailLen * 0.8, -depth * 0.3);
-      ctx.quadraticCurveTo(-bodyLen * 0.56, 0, -bodyLen * 0.5 - tailLen * 0.8, depth * 0.3);
+  function drawFish(agent) {
+    const { swimmer: a } = agent;
+    const cell = Math.max(2, Math.ceil(a.size * unit() * dpr / 20));
+    if (!agent.sprite || agent.sprite.key !== agent.spriteKey || Math.abs(agent.sprite.cell - cell) > 1) {
+      agent.sprite = { ...paintSprite(agent.appearance, cell), key: agent.spriteKey };
     }
-    ctx.closePath();
-    ctx.fill();
-
-    // 背鳍/臀鳍
-    ctx.globalAlpha *= 0.9;
-    ctx.beginPath();
-    ctx.moveTo(bodyLen * 0.12, -depth * 0.42);
-    ctx.quadraticCurveTo(-bodyLen * 0.1, -depth * (0.55 + (type.fins.dorsalSize || 0.2)), -bodyLen * 0.3, -depth * 0.3);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(bodyLen * 0.02, depth * 0.4);
-    ctx.quadraticCurveTo(-bodyLen * 0.12, depth * (0.5 + (type.fins.anal || 0.2) * 0.6), -bodyLen * 0.28, depth * 0.3);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalAlpha = isNight ? 0.86 : 0.96;
-
-    // 身体
-    const grad = ctx.createLinearGradient(0, -depth * 0.5, 0, depth * 0.5);
-    grad.addColorStop(0, a.body);
-    grad.addColorStop(0.55, a.body);
-    grad.addColorStop(1, a.belly);
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(bodyLen * 0.5, 0);
-    ctx.bezierCurveTo(bodyLen * 0.42, -depth * 0.55, -bodyLen * 0.1, -depth * 0.58, -bodyLen * 0.46, -depth * 0.12);
-    ctx.bezierCurveTo(-bodyLen * 0.5, 0, -bodyLen * 0.48, depth * 0.14, -bodyLen * 0.42, depth * 0.16);
-    ctx.bezierCurveTo(-bodyLen * 0.05, depth * 0.6, bodyLen * 0.4, depth * 0.5, bodyLen * 0.5, 0);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(27, 58, 51, 0.24)';
-    ctx.lineWidth = Math.max(0.8, bodyLen * 0.009);
-    ctx.stroke();
-
-    // A restrained pectoral fin gives the body a clear layered silhouette.
-    ctx.globalAlpha *= 0.58;
-    ctx.fillStyle = a.fin;
-    ctx.beginPath();
-    ctx.ellipse(-bodyLen * 0.02, depth * 0.09, bodyLen * 0.11, depth * 0.13, -0.52, 0, TAU);
-    ctx.fill();
-    ctx.globalAlpha = isNight ? 0.88 : 0.96;
-
-    // 花纹
+    const { sprite } = agent;
+    const depth = 1 + a.z * 0.1; // 近大远小
+    const scale = a.size * unit() * depth / (sprite.cols * sprite.cell);
+    const facing = Math.cos(a.yaw), turn = (facing < 0 ? -1 : 1) * (0.34 + 0.66 * Math.abs(facing)); // 转身时先变窄再翻面
+    const pose = uprightFishPose(facing < 0 ? Math.PI - a.pitch : a.pitch);
+    const shade = clamp((agent.y / H - 0.2) / 0.62, 0, 1);
     ctx.save();
+    ctx.globalAlpha = 0.1 * (0.35 + shade * 0.65);
+    ctx.fillStyle = '#1c3a34';
     ctx.beginPath();
-    ctx.moveTo(bodyLen * 0.5, 0);
-    ctx.bezierCurveTo(bodyLen * 0.42, -depth * 0.55, -bodyLen * 0.1, -depth * 0.58, -bodyLen * 0.46, -depth * 0.12);
-    ctx.bezierCurveTo(-bodyLen * 0.5, 0, -bodyLen * 0.48, depth * 0.14, -bodyLen * 0.42, depth * 0.16);
-    ctx.bezierCurveTo(-bodyLen * 0.05, depth * 0.6, bodyLen * 0.4, depth * 0.5, bodyLen * 0.5, 0);
-    ctx.clip();
-    ctx.fillStyle = a.accent;
-    ctx.globalAlpha *= 0.34;
-    if (a.pattern === 'stripe') {
-      for (let i = 0; i < 3; i += 1) {
-        ctx.fillRect(bodyLen * (0.1 - i * 0.18), -depth * 0.6, bodyLen * 0.06, depth * 1.2);
-      }
-    } else if (a.pattern === 'band') {
-      ctx.fillRect(-bodyLen * 0.5, -depth * 0.1, bodyLen, depth * 0.18);
-    } else if (a.pattern === 'spot') {
-      for (let i = 0; i < 5; i += 1) {
-        ctx.beginPath();
-        ctx.arc(bodyLen * (0.3 - i * 0.14), depth * (i % 2 ? 0.14 : -0.1), bodyLen * 0.035, 0, TAU);
-        ctx.fill();
-      }
-    } else if (a.pattern === 'saddle') {
-      ctx.fillRect(-bodyLen * 0.1, -depth * 0.6, bodyLen * 0.3, depth * 0.3);
-    } else if (a.pattern === 'gradient') {
-      const g2 = ctx.createLinearGradient(-bodyLen * 0.5, 0, bodyLen * 0.4, 0);
-      g2.addColorStop(0, a.accent);
-      g2.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g2;
-      ctx.fillRect(-bodyLen * 0.5, -depth * 0.6, bodyLen, depth * 1.2);
-    }
+    ctx.ellipse(agent.x + (1 - shade) * 14, H * (SAND + 0.035) + a.z * H * 0.03, a.size * unit() * 0.42 * Math.abs(turn), Math.max(2, a.size * unit() * 0.06), 0, 0, TAU);
+    ctx.fill();
     ctx.restore();
-
-    // 眼睛
-    ctx.fillStyle = a.eye;
-    ctx.beginPath();
-    ctx.arc(bodyLen * 0.34, -depth * 0.1, Math.max(1.05, bodyLen * .022 * props.eye), 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.beginPath();
-    ctx.arc(bodyLen * 0.35, -depth * 0.12, Math.max(.43, bodyLen * .008), 0, TAU);
-    ctx.fill();
+    ctx.save();
+    ctx.translate(agent.x, agent.y);
+    ctx.rotate(pose.tilt);
+    ctx.scale(turn * scale, scale);
+    ctx.globalAlpha = 1 - (0.5 - a.z / TANK.depth) * 0.16; // 远处的鱼略融进水色
+    // 摆尾：逐列贴图，越靠尾巴横向收缩越明显，看起来就是尾巴在朝里外摆
+    const wave = a.gait.wave, beat = a.beat * a.gait.beat * 9 * (reduceMotion ? 0.5 : 1);
+    const nose = sprite.cols / 2 * sprite.cell;
+    let x = nose + (sprite.columns + sprite.minX - sprite.cols) * sprite.cell;
+    const top = -(sprite.maxY + 1 - sprite.rows / 2) * sprite.cell;
+    for (let c = sprite.columns - 1; c >= 0; c -= 1) {
+      const along = 0.5 - (c + sprite.minX - sprite.cols / 2) / sprite.cols;
+      const swing = beat * Math.max(0, along - 0.15) ** 1.4 * Math.sin(a.phase - along * wave) + a.curl * (along - 0.36) * 0.7;
+      const w = sprite.cell * Math.cos(clamp(swing, -1.15, 1.15));
+      x -= w;
+      ctx.drawImage(sprite.canvas, c * sprite.cell, 0, sprite.cell, sprite.height, x, top + Math.sin(swing) * sprite.cell * 0.35, w + 0.7, sprite.height);
+    }
     ctx.restore();
   }
 
@@ -826,32 +759,42 @@ export function createView2D({
       return;
     }
     const workStartedAt = now();
-    const t = ts / 1000;
     const dt = last ? Math.min((ts - last) / 1000, 0.25) : 0;
     last = ts;
-    nightMix += ((isNight ? 1 : 0) - nightMix) * Math.min(1, dt * 1.5);
-    update(dt, t);
-    drawBackground(t);
+    clock += dt;
+    nightMix += ((isNight ? 1 : 0) - nightMix) * Math.min(1, dt * 1.6);
+    if (Math.abs(nightMix - (isNight ? 1 : 0)) < 0.004) nightMix = isNight ? 1 : 0;
+    advanceMotion(dt, clock, (step) => update(step));
+    placeFish();
+    paintScenery();
+    ctx.drawImage(scenery, 0, 0, W, H);
+    drawLight(clock);
     // Both draw lists are refreshed by setState; sorting in place avoids a per-frame array copy.
-    for (const item of decorDrawList) {
-      if (item.kind === 'plant') drawPlant(item, t);
-      else if (item.kind === 'rock') drawRock(item);
-      else drawWood(item);
-    }
-    // 鱼按 y 排序，形成前后遮挡
-    fishDrawList.sort((a, b) => a.y - b.y);
-    for (const agent of fishDrawList) drawFish(agent, t);
+    fishDrawList.sort((a, b) => a.swimmer.z - b.swimmer.z);
+    let next = 0;
+    const plantsFirst = (limit) => {
+      while (next < decorDrawList.length && (decorDrawList[next].z - 0.5) * TANK.depth * 0.82 <= limit) {
+        const item = decorDrawList[next];
+        if (item.kind === 'plant') drawPlant(item, clock);
+        else if (item.kind === 'rock') drawRock(item);
+        else drawWood(item);
+        next += 1;
+      }
+    };
+    for (const agent of fishDrawList) { plantsFirst(agent.swimmer.z); drawFish(agent); } // 按前后层次穿插，鱼会游到水草后面
+    plantsFirst(Infinity);
     for (const food of foods) {
-      ctx.fillStyle = '#e6cd96';
+      ctx.fillStyle = '#eec27a';
       ctx.beginPath();
-      ctx.arc(food.x, food.y, 2.4, 0, TAU);
+      ctx.arc(toX(food.x, food.z), toY(food.y, food.z), 2.6, 0, TAU);
       ctx.fill();
     }
+    drawSurface(clock);
     for (const ripple of ripples) {
-      ctx.strokeStyle = `rgba(226,242,232,${Math.max(0, 0.4 - ripple.age * 0.24)})`;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = `rgba(236,250,242,${Math.max(0, 0.5 - ripple.age * 0.31)})`;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.ellipse(ripple.x, ripple.y, 8 + ripple.age * 40, 3 + ripple.age * 14, 0, 0, TAU);
+      ctx.ellipse(ripple.x * W, ripple.y * H, 8 + ripple.age * 40, 3 + ripple.age * 14, 0, 0, TAU);
       ctx.stroke();
     }
     hasRenderedFrame = Boolean(state);
@@ -877,12 +820,36 @@ export function createView2D({
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
-  function greetNearby(x, y, t) {
-    const nearest = agentList
-      .map((agent) => ({ agent, distance: (agent.x - x) ** 2 + (agent.y - y) ** 2 }))
-      .sort((a, b) => a.distance - b.distance)
-      .slice(0, 3);
-    for (const { agent } of nearest) agent.greetAt = t;
+  function greetFish(id) {
+    const agent = agents.get(id);
+    if (!agent) return false;
+    agent.swimmer.greetAt = agent.swimmer.clock;
+    return true;
+  }
+
+  function greetNearby(x, y) {
+    const point = { x: fromX(x), y: fromY(y), z: 0 };
+    [...agents.values()]
+      .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))
+      .slice(0, 3)
+      .forEach(({ swimmer }, i) => {
+        greetFish(swimmer.id);
+        if (i === 0 || swimmer.traits.curiosity > 0.45) beckon(swimmer, point, 2 + swimmer.traits.curiosity * 1.6);
+      });
+  }
+
+  function welcome(limit = 3) {
+    if (!swimmers.length || nightMix > 0.6) return 0;
+    const known = [...swimmers].sort((a, b) => familiarity(b.meals) - familiarity(a.meals)).slice(0, limit);
+    known.forEach((swimmer) => setMood(swimmer, 'glance', swimmers, environment));
+    return known.length;
+  }
+
+  function moments() {
+    return swimmers.map((s) => {
+      const spot = s.spotId ? obstacles.find((o) => o.id === s.spotId) : null;
+      return { id: s.id, mood: s.mood, settled: s.settled, buddyId: s.buddyId, spot: spot ? { kind: spot.kind, type: spot.type } : null, speed: s.speed, height: s.y / TANK.waterY };
+    });
   }
 
   function onPointerDown(event) {
@@ -917,19 +884,19 @@ export function createView2D({
     const p = pointerToLocal(event);
     if(placeFood(p.x/W,p.y/H))return;
     let picked = null;
-    let best = 34;
-    for (const agent of agentList) {
+    let best = Infinity;
+    for (const agent of agents.values()) {
+      const reach = Math.max(gesture.pointerType === 'touch' ? 30 : 16, agent.swimmer.size * unit() * 0.42);
       const d = Math.hypot(agent.x - p.x, agent.y - p.y);
-      if (d < best) { best = d; picked = agent; }
+      if (d < reach && d < best) { best = d; picked = agent; }
     }
     if (picked) {
-      picked.greetAt = now() / 1000;
+      greetFish(picked.id);
       onPickFish(picked.id);
       return;
     }
-    if (ripples.length >= 8) ripples.shift();
-    ripples.push({ x: p.x, y: p.y, age: 0 });
-    greetNearby(p.x, p.y, now() / 1000);
+    addRipple(p.x, p.y);
+    greetNearby(p.x, p.y);
   }
 
   canvas.addEventListener('pointerdown', onPointerDown, { signal: listenerController.signal });
@@ -939,7 +906,7 @@ export function createView2D({
 
   function feedRandom() {
     notifyInteraction();
-    if (spawnFood(W * (0.35 + Math.random() * 0.3), H * 0.3, 6)) onFeed({ source: 'button' });
+    if (spawnFood(W * (0.3 + Math.random() * 0.4), H * SURFACE, 6)) onFeed({ source: 'button' });
   }
 
   const onKeyDown = event => {
@@ -976,10 +943,11 @@ export function createView2D({
   start();
 
   return {
-    setState, setNight, setBackdrop, resize, feedRandom, spawnFood, captureFrame,
+    setState, setNight, setBackdrop, resize, feedRandom, spawnFood, captureFrame, greetFish, welcome,
     feedAt(u,v){ if(spawnFood(W*u,H*Math.min(.64,v),6))onFeed({source:'point'}); },
     get captureReady() { return !disposed && !contextLost && hasRenderedFrame && canvas.width === frameWidth && canvas.height === frameHeight; },
     get lightingMix() { return nightMix; },
+    get moments() { return moments(); },
     setQualityPolicy,
     setActivity,
     notifyInteraction,
@@ -990,12 +958,14 @@ export function createView2D({
       disposed = true;
       backdropSerial += 1;
       backdropReady = false;
-      if (backdropCanvas) { backdropCanvas.width = 0; backdropCanvas.height = 0; backdropCanvas = null; }
+      for (const surface of [backdropCanvas, scenery]) if (surface) { surface.width = 0; surface.height = 0; }
+      backdropCanvas = scenery = caustics = null;
       stop();
       listenerController.abort();
       renderPolicy.setActivity({ visible: false });
       agents.clear();
-      agentList.length = 0;
+      swimmers = [];
+      obstacles = [];
       fishDrawList.length = 0;
       decorDrawList.length = 0;
       decorCache.clear();
@@ -1006,7 +976,7 @@ export function createView2D({
     get kind() { return '2d'; },
     get performanceInfo() { return renderPolicy.performanceInfo; },
     get motionInfo() {
-      return {foodCount:foods.length,fish:[...agents.values()].map(a=>({id:a.id,x:a.x,y:a.y,heading:a.angle,...uprightFishPose(a.angle)}))};
+      return {foodCount:foods.length,fish:[...agents.values()].map(a=>({id:a.id,x:a.x,y:a.y,heading:a.swimmer.yaw,mood:a.swimmer.mood,...uprightFishPose(Math.cos(a.swimmer.yaw)<0?Math.PI-a.swimmer.pitch:a.swimmer.pitch)}))};
     }
   };
 }

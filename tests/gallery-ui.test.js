@@ -190,8 +190,8 @@ test('artwork is deterministic, read-only, safe and gives all nine distinct body
   }
   assert.equal(paths.size,9);
 });
-test('catalog observations derive from actual catalog and qualify 3D-only water layers', () => {
-  for(const type of FISH_TYPES){const info=describeFishType(type.id);assert.equal(info.note,type.note);assert.equal(info.name,type.name);assert.match(info.motion,/3D 中/);assert.ok(info.shape.length>3);}
+test('catalog observations derive from the actual catalog and describe habits every renderer shares', () => {
+  for(const type of FISH_TYPES){const info=describeFishType(type.id);assert.equal(info.note,type.note);assert.equal(info.name,type.name);assert.match(info.motion,/喜欢.+水层/);assert.doesNotMatch(info.motion,/2D|3D/);assert.ok(info.shape.length>3);}
   assert.equal(describeFishType('unknown').id,'sunset');
 });
 test('read-only guide is constructed once and has no add-fish action', () => {

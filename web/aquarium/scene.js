@@ -9,15 +9,9 @@ import { SCENE_PALETTES, SAND_COLORS, WATER_TINTS, paintTankBackdrop, paintDista
 import { drawCoverImage, normalizeBackdrop, paintPresetBackdrop } from './backdrop.js';
 import { copyCanvasFrame } from '../capture-frame.js';
 import { createWater, submerge } from './underwater.js';
+import { TANK, sandHeightAt } from './tank.js';
 
-export const TANK = Object.freeze({
-  width: 4.84,
-  height: 2.53,
-  depth: 2.2,
-  waterY: 2.354,
-  sandY: 0,
-  front: 1.1
-});
+export { TANK, sandHeightAt };
 
 // 默认机位略低于水面：既看得见缸口，也能从水下看到水面的波光。
 export const DEFAULT_VIEW = Object.freeze({ fov: 42, yaw: 0, pitch: 0.21, distance: 5.1, targetY: 1.02, offsetZ: 0.15 });
@@ -44,24 +38,6 @@ export function feedingPoint(camera, u, v) {
   }
   return target;
 }
-
-/** 沙面起伏：前低后高，左后方有个缓坡。旧存档里的造景只记平面坐标，会自动落在新的坡面上。 */
-export function sandHeightAt(x, z) {
-  const back = THREE.MathUtils.smoothstep(0.42 - z, 0, 1.5);
-  const mound = Math.exp(-((x + 1.35) ** 2 * 0.55 + (z + 0.72) ** 2 * 1.5)) * 0.11
-    + Math.exp(-((x - 1.75) ** 2 * 0.8 + (z + 0.8) ** 2 * 1.8)) * 0.06;
-  return TANK.sandY + back * 0.2 + mound * back
-    + Math.sin(x * 1.1 + z * 0.7) * 0.026 + Math.sin(x * 2.3 - z * 1.4) * 0.014 + 0.02;
-}
-
-// 与上面同一条公式的着色器版本，让铺地的草每一根都长在沙面上，而不是整块悬空。
-export const SAND_HEIGHT_GLSL = `
-  float mofishSand(vec2 p) {
-    float back = smoothstep(0.0, 1.5, 0.42 - p.y);
-    float mound = exp(-((p.x + 1.35) * (p.x + 1.35) * 0.55 + (p.y + 0.72) * (p.y + 0.72) * 1.5)) * 0.11
-      + exp(-((p.x - 1.75) * (p.x - 1.75) * 0.8 + (p.y + 0.8) * (p.y + 0.8) * 1.8)) * 0.06;
-    return back * 0.2 + mound * back + sin(p.x * 1.1 + p.y * 0.7) * 0.026 + sin(p.x * 2.3 - p.y * 1.4) * 0.014 + 0.02;
-  }`;
 
 /** 让整只玻璃缸刚好装进画面（四角不裁切，也不浪费边距），返回相对默认距离的倍数。 */
 export function tankFitScale(aspect, view = DEFAULT_VIEW) {

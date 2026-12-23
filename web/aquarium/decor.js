@@ -7,7 +7,7 @@
 //   * 水草与沉木携带 aSway 顶点属性，随水流柔和摆动（根部始终固定在沙中）。
 import * as THREE from 'three';
 import { submerge } from './underwater.js';
-import { SAND_HEIGHT_GLSL } from './scene.js';
+import { SAND_HEIGHT_GLSL, STONE_TONES } from './tank.js';
 
 export const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const TAU = Math.PI * 2;
@@ -572,7 +572,7 @@ export function buildRockGeometry(appearance, quality = 'high') {
   const rnd = mulberry32(appearance.seed);
   const builder = createDecorBuilder({ withSway: false });
 
-  const [gray, tone] = { ridged: [0.66, '#8d999c'], porous: [0.3, '#6d564b'], smooth: [0.55, '#a39a8a'], layered: [0.56, '#767f8a'], blocky: [0.28, '#c2a47c'] }[shape] || [0.4, '#8f8f88'];
+  const [gray, tone] = STONE_TONES[shape] || [0.4, '#8f8f88'];
   const mineral = (hex) => new THREE.Color(hex).lerp(new THREE.Color(tone), gray);
   const baseCol = mineral(color).multiplyScalar(1.12);
   const darkCol = mineral(dark).multiplyScalar(0.7);
