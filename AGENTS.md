@@ -26,33 +26,41 @@ The user requested this workflow: only when they accept a version, invoke the re
 
 ## Repository
 
-GitHub: https://github.com/Mintzz666/MoFish
+[Mintzz666/MoFish](https://github.com/Mintzz666/MoFish) · [当前状态](docs/STATE.md) · [产品路线与验收依据](docs/ROADMAP.md)
 
-`npm start`: local preview. `npm test`: model tests. `npm run build`: static output in dist/.
+`npm start` runs the local preview. `npm test` runs model tests. `npm run build` writes static output to `dist/`.
 
-Keep MoFish as the product title. Preserve local-first operation. Phase A was accepted and closed on 2026-10-18 after real-cloud checks and user-confirmed device tests; see docs/PHASE-A-ACCEPTANCE.md. This chat explicitly keeps acceptance closure separate from release: do not merge main, tag, or run the release hook for this closure. Phase B (complete single-player 3D/aquascaping/growth) was implemented on `hermes/single-player-3d` and reviewed/polished on `codex/phase-b-review-polish`; it is NOT merged or tagged and has passed real HTTP checks and is deployed to its independent QA Worker; device/user acceptance remains pending. B migrations are installed only on the independent QA project `gbcfyqtbezkgkstrfbzn`; the existing A project is unchanged. The user reordered the remaining work on 2026-10-18: B is the complete single-player visual/3D/animation/aquascaping upgrade (former C+D), and C is multiplayer sharing (former B). The Hermes long-run brief covered B only. On 2026-10-19 the user explicitly authorized Codex + Luna max to proceed with C before B device acceptance; see docs/PHASE-C-PROGRESS.md. See docs/HERMES-POST-A-LONG-RUN-PROMPT.md.
+Keep the product name MoFish and preserve local-first play, save compatibility, shared aquarium permissions and email sign-in without a ChatGPT login gate. Scope changes to the requested milestone. A roadmap entry or a completed review does not establish user acceptance.
 
-## Authorized independent Phase B QA environment
+## 三端协作
 
-On 2026-10-19 the user selected the recommended MoFish organization and authorized proceeding with the independent B environment at zero added quoted cost. The project was quoted at $0/month and created as `MoFish-Phase-B-QA` (`gbcfyqtbezkgkstrfbzn`, `ap-south-1`). Its three migrations are installed and real SQL checks pass; real HTTP checks pass 64/64 and the separate `mofish-phase-b` Worker is deployed. The local Project uses a Git-ignored `.env.phase-b` and existing Wrangler OAuth; no Codex Cloud setup is required. Continue this already-authorized QA work without asking again for the same project/deployment approval. Any nonzero new quoted cost needs confirmation. Preserve A project `jxqlzuvpuaqwcdvgxnle`, Worker `mofish`, Tibo, old Sites and existing tokens. Read `docs/PHASE-B-NEXT-CHAT.md` for exact state, configuration and migration-version mappings; do not create the project twice or blindly replay migrations. No main merge, release or tag is authorized. The later explicit C authorization below supersedes the earlier multiplayer hold.
+- **Mac mini · 本地 Codex** 负责主开发、macOS 原生构建（如适用）与实机验收。本仓库的主干为 `main`。只有 Mac 可在验收通过后合入主干。正式标签和发版只由 Mac 按上方版本钩子执行，站点部署需另行授权。
+- **Windows · T3code3（Opus）** 负责独立盲审、修复和 Windows 跨平台回归。交付使用 `t3/fix/*` 或 `t3/feat/*`。
+- **Linux · 云端 Antigravity** 负责 Linux/Web 开发修复、浏览器巡检、独立盲审和 PR 整理。交付使用 `cloud/fix/*` 或 `cloud/feat/*`，禁用 `agy/` 分支前缀。
 
-## Authorized Phase C QA continuation
+两远端均不得合并主干、打正式标签或线上发版。受托审阅时，默认只读核对指定分支和提交，记录实际审阅的提交。只有明确要求修复时才改代码。保护已有工作区，必要时隔离检出。
 
-On 2026-10-19/20 the user explicitly requested existing-version optimization, multiplayer C, full self-checks, and an overall aesthetics/interaction upgrade with Luna max assistance. They authorized C migrations on the existing QA project `gbcfyqtbezkgkstrfbzn`, an independent `mofish-phase-c` Worker and its exact Auth redirect. No new paid resource is authorized. Keep the B Worker as a frozen comparison and preserve the A project/Worker, Tibo, Sites, tokens and user saves. C device/email/audio/thermal/aesthetic acceptance remains separate from automated checks and release. Read `docs/PHASE-C-PROGRESS.md` and `docs/PHASE-C-ACCEPTANCE.md` for current evidence and migration history; never blindly replay migrations. Use the local ignored `.env.phase-c` and existing Wrangler OAuth. No Cloud environment configuration is needed.
+## 分支与交接
 
-## Hermes / Codex handoff
+- 同一分支同一时间只由一端写入。Mac 独占送审快照 `review/<topic>`。Windows 和云端只读 `review/*`，需要修改时从指定提交切出各自的交付分支，禁止回推快照。盲审交给未参与该改动的另一端，不自审。
+- 派发云端任务前，Mac 先核对 GitHub 上的基线分支和提交，缺失时先按授权推送。若有不宜入库的背景，可在仓库外单独准备简短、无密钥的 `cloud-handoff.md`，由 Mintzz 上传到对应 Antigravity 项目。
+- 每个任务优先通过 GitHub PR 交接，可先开 Draft PR。PR 正文按以下七项填写，缺少证据时写明原因。
 
-Read `docs/HERMES-COLLABORATION.md` and `docs/HANDOFF.md` when working on a Hermes development task or reviewing its results. Hermes uses a separate `hermes/<task>` branch and updates the handoff with actual verification evidence. Ordinary development branch pushes are not releases. Do not merge main, tag a product version or deploy during a routine handoff.
+1. **任务与基线**　目标、基线分支和提交。
+2. **交付产物**　交付分支、提交和可核对的产物。
+3. **改动清单**　改了什么、影响哪些行为。
+4. **已验证项**　验证平台、方法、结果及证据。
+5. **未验证项**　未覆盖的场景和原因。
+6. **需 Mac 复测清单**　操作步骤和预期结果。
+7. **约束与风险**　权限、兼容性、已知风险和回退办法。
 
-When the user asks Codex to assess Hermes's current work, default to read-only review of the specified GitHub branch/commit. Fetch it without overwriting existing local changes; use an isolated checkout/worktree when needed. Report findings and recommendations; modify code only if requested. Record the exact reviewed SHA because an unpushed local Hermes workspace cannot be read here.
+根目录 `AGENTS.md` 只保留长期规则。主干、阶段或活跃分支变化时，覆盖更新 [docs/STATE.md](docs/STATE.md)，详细过程留在 PR 和专项验收记录中。状态页与交接材料不得包含密钥、凭据或 `.env` 内容。
 
-## Approved roadmap and role division
+## 项目与环境保护
 
-The user has requested email/password auth, cloud saves across devices, later shared aquariums, and then improved UI/3D/motion/aquascaping. Read `docs/ROADMAP.md` for sequence and acceptance criteria. Hermes implements the scoped milestone; Codex guides, reviews and manages accepted releases. Do not implement all milestones in a single pass. Email auth must work without a ChatGPT login gate. The recommended initial stack is independent Cloudflare static hosting plus Supabase Auth/Postgres; no home server or extra D1 database is needed for the initial milestone. No cloud features are claimed complete merely because they appear in this roadmap.
-
-The user also authorizes Codex to delegate Phase A fixes to Luna workers with max reasoning, then independently review the changes and manage the development branch. Hermes remains available for user-forwarded implementation tasks. Do not configure a cloud DeepSeek worker for this workflow. Worker completion is not user acceptance of a version.
-
-The user has now requested that Codex and Luna finish Phase A, including the independent cloud entry and real integration checks. This authorizes configuring and deploying the MoFish test entry once the required account access is available; preserve the unrelated Tibo project and the existing private Sites deployment. Supabase account creation/connection and private credential setup stay with the user. This request does not accept a product version or authorize merging main or running the release hook.
+- [旧交接记录](docs/HANDOFF.md)与历史任务说明仅供追溯，不再逐轮追加。既往授权、分工和部署记录不授予本轮操作权限。
+- 保护用户存档、正式服务、冻结对照、已有站点、无关项目与凭据。恢复测试前先核对目标环境、访问权限、费用和迁移记录，避免重复建项目或重放迁移。新增费用须先确认。账号开通和私密凭据配置由用户处理。本流程不配置云端 DeepSeek Worker。
+- 三端任务说明都须包含下方工作区与资源清理要求。
 
 ## Local workspace and resource hygiene
 
