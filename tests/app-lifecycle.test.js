@@ -14,6 +14,63 @@ const between = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, a
 const HOUR = 3600000;
 const NOW = 1800000000000;
 
+test('offline reopen checks the controlling build even when a fresh registration would stall', async () => {
+  const scope = 'https://example.test/fish/', entry = scope + 'assets/app.js';
+  for (const scenario of ['active', 'other scope', 'other script', 'unregistered', 'first visit']) {
+    const sent = [], registered = [], handlers = {};
+    const worker = {
+      scriptURL: scope + (scenario === 'other script' ? 'old.js' : 'sw.js'),
+      postMessage: message => sent.push(message.type)
+    };
+    let updates = 0;
+    const current = {
+      scope: scenario === 'other scope' ? 'https://example.test/' : scope,
+      active: worker, waiting: {}, addEventListener() {},
+      async update() { updates++; throw Error('offline'); }
+    };
+    const serviceWorker = {
+      controller: scenario === 'first visit' ? null : worker,
+      ready: Promise.resolve(current),
+      async getRegistration() { return scenario === 'unregistered' ? undefined : current; },
+      register(url) { registered.push(url); return new Promise(() => {}); },
+      addEventListener(type, fn) { handlers[type] = fn; }
+    };
+    const nodes = {};
+    const context = vm.createContext({
+      URL, location: new URL(scope + '?local'), navigator: { serviceWorker, onLine: false },
+      BUILD_ENTRY: entry, serviceWorkerRegistration: null, updateAvailable: false,
+      rendererUsed3d: true, offlineCache: null, $: id => (nodes[id] ??= {})
+    });
+    vm.runInContext(between('function cacheUsedRenderer()', 'function markInteraction(')
+      + between('function reportBuild()', "$('update-button')?.addEventListener"), context);
+    await new Promise(resolve => setImmediate(resolve));
+    if (scenario !== 'active') {
+      assert.deepEqual(registered, ['./sw.js'], scenario);
+      assert.deepEqual(sent, [], scenario);
+      continue;
+    }
+    assert.deepEqual(registered, []);
+    assert.equal(updates, 1, 'keep checking for new releases');
+    assert.equal(context.updateAvailable, true, 'an installed update remains visible');
+    assert.ok(sent.includes('MOFISH_BUILD_STATUS'));
+    assert.ok(!sent.includes('MOFISH_CACHE_3D'), 'confirm this build before asking for 3D');
+    const reply = (type, file = entry) => handlers.message({ source: worker, data: { type, entry: file } });
+    reply('MOFISH_SHELL_CACHED', scope + 'assets/old.js');
+    assert.match(nodes['offline-status'].textContent, /另一构建/);
+    reply('MOFISH_SHELL_CACHED');
+    assert.match(nodes['offline-status'].textContent, /离线 2D 资源已就绪/);
+    assert.equal(sent.filter(type => type === 'MOFISH_CACHE_3D').length, 1);
+    reply('MOFISH_3D_CACHED', scope + 'assets/old.js');
+    handlers.message({ source: {}, data: { type: 'MOFISH_3D_CACHED', entry } });
+    assert.doesNotMatch(nodes['offline-status'].textContent, /均已就绪/);
+    reply('MOFISH_3D_CACHED');
+    assert.match(nodes['offline-status'].textContent, /均已就绪/);
+    reply('MOFISH_SHELL_CACHED');
+    assert.match(nodes['offline-status'].textContent, /均已就绪/, 'a late shell reply cannot undo 3D confirmation');
+    assert.equal(sent.filter(type => type === 'MOFISH_CACHE_3D').length, 1);
+  }
+});
+
 function saveHarness() {
   let now = NOW;
   const state = initial(now);

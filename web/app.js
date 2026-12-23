@@ -81,7 +81,7 @@ let lampAuto = prefs.lampAuto === true;
 const lampOff = () => lampAuto ? isLampOff() : state.night;
 let stageVisible = true;
 let rendererUsed3d = false;
-let rendererCacheRequestedFor = null;
+let offlineCache = null;
 let updateRequested = false;
 let updateInProgress = false;
 let serviceWorkerRegistration = null;
@@ -366,10 +366,9 @@ function applyRuntimeActivity() {
   else if (visible) view?.resume?.(); else view?.pause?.();
 }
 function cacheUsedRenderer() {
-  const worker = serviceWorkerRegistration?.active;
-  if (rendererUsed3d && worker && rendererCacheRequestedFor !== worker) {
-    rendererCacheRequestedFor = worker;
-    worker.postMessage({type:'MOFISH_CACHE_3D'});
+  if (rendererUsed3d && offlineCache?.stage === 'shell') {
+    offlineCache.stage = 'checking3d';
+    offlineCache.worker.postMessage({type:'MOFISH_CACHE_3D'});
   }
 }
 function markInteraction() { view?.notifyInteraction?.(); }
@@ -1859,23 +1858,45 @@ function showUpdate() {
   $('update-banner').hidden = !updateAvailable;
   $('update-copy').textContent = '有新版本，保存后就可以更新。';
 }
+async function offlineRegistration() {
+  const workers = navigator.serviceWorker;
+  // 断网重开时重复注册可能一直悬着。先找当前路径已经在用的注册，再让它核对构建和缓存。
+  const controller = workers.controller;
+  if (controller?.scriptURL === new URL('./sw.js', location.href).href) {
+    const current = await workers.getRegistration().catch(() => null);
+    if (current?.active === controller && current.scope === new URL('./', location.href).href) return current;
+  }
+  return workers.register('./sw.js');
+}
 if ('serviceWorker' in navigator && location.protocol!=='file:') {
   navigator.serviceWorker.addEventListener('message', event => {
-    if (event.data?.type === 'MOFISH_BUILD_QUERY') reportBuild();
-    if (event.data?.type === 'MOFISH_SHELL_CACHED') {
-      $('offline-status').textContent = event.data.entry === BUILD_ENTRY
-        ? '当前版本的离线 2D 资源已就绪；使用过的 3D 将另外缓存。'
-        : '离线缓存属于另一构建，请完成更新后再离线使用。';
-      if (event.data.entry === BUILD_ENTRY) cacheUsedRenderer();
+    const { type, entry } = event.data || {};
+    if (type === 'MOFISH_BUILD_QUERY') return reportBuild();
+    if (!event.source || event.source !== (navigator.serviceWorker.controller || serviceWorkerRegistration?.active)) return;
+    if (type === 'MOFISH_SHELL_CACHED') {
+      if (entry !== BUILD_ENTRY) {
+        offlineCache = null;
+        $('offline-status').textContent = '离线缓存属于另一构建，请完成更新后再离线使用。';
+        return;
+      }
+      // 同一版本先确认基础资源再查 3D，重复的基础回执不能盖掉已经确认的 3D。
+      if (offlineCache?.worker !== event.source) offlineCache = { worker: event.source, stage: 'shell' };
+      if (offlineCache.stage !== 'ready3d') $('offline-status').textContent = '当前版本的离线 2D 资源已就绪；使用过的 3D 将另外缓存。';
+      cacheUsedRenderer();
     }
-    if (event.data?.type === 'MOFISH_3D_CACHED' && event.data.entry === BUILD_ENTRY) $('offline-status').textContent = '2D 与已用过的 3D 资源均已就绪，可离线打开。';
+    if (type === 'MOFISH_3D_CACHED' && entry === BUILD_ENTRY
+        && offlineCache?.worker === event.source && offlineCache.stage === 'checking3d') {
+      offlineCache.stage = 'ready3d';
+      $('offline-status').textContent = '2D 与已用过的 3D 资源均已就绪，可离线打开。';
+    }
   });
   navigator.serviceWorker.addEventListener('controllerchange', () => {
+    offlineCache = null;
     reportBuild();
     showUpdate();
     if (updateRequested) location.reload();
   });
-  navigator.serviceWorker.register('./sw.js').then(async registration => {
+  offlineRegistration().then(async registration => {
     serviceWorkerRegistration = registration;
     showUpdate();
     registration.addEventListener('updatefound', () => {
@@ -1883,8 +1904,8 @@ if ('serviceWorker' in navigator && location.protocol!=='file:') {
       worker?.addEventListener('statechange', () => { if (['installed', 'activated', 'redundant'].includes(worker.state)) showUpdate(); });
     });
     await navigator.serviceWorker.ready;
-    $('offline-status').textContent = '正在核对当前版本的离线资源；首次准备需要联网。';
-    reportBuild(); cacheUsedRenderer();
+    if (!offlineCache) $('offline-status').textContent = '正在核对当前版本的离线资源；首次准备需要联网。';
+    reportBuild();
     registration.update().catch(() => {});
   }).catch(() => { $('offline-status').textContent = '离线资源暂未就绪，请联网使用。'; });
 } else $('offline-status').textContent = location.protocol==='file:'

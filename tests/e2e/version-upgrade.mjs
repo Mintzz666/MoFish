@@ -934,16 +934,19 @@ async function main() {
     await tabA.setOffline(true);
     await waitFor(tabA, 'navigator.onLine === false');
     await tabA.reload();
-    await waitFor(tabA, 'window.__mofish?.renderer === "3d" && window.__mofish.performanceInfo?.frames > 0', { timeoutMs: 60000 });
+    await waitFor(tabA, `window.__mofish?.renderer === "3d" && window.__mofish.performanceInfo?.frames > 0
+      && document.getElementById('offline-status')?.textContent.includes('均已就绪')`, { timeoutMs: 60000 });
     const offline3d = await tabA.evaluate(`({
       renderer:window.__mofish?.renderer,
       frames:window.__mofish?.performanceInfo?.frames,
       offline:!navigator.onLine,
       controller:Boolean(navigator.serviceWorker.controller),
+      offlineStatus:document.getElementById('offline-status')?.textContent,
       app:Boolean(window.__mofish)
     })`);
     check('使用过的 3D 资源可断网重开',
-      offline3d.renderer === '3d' && offline3d.frames > 0 && offline3d.offline && offline3d.controller && offline3d.app,
+      offline3d.renderer === '3d' && offline3d.frames > 0 && offline3d.offline && offline3d.controller && offline3d.app
+        && /3D 资源均已就绪/.test(offline3d.offlineStatus || ''),
       JSON.stringify(offline3d));
     await tabA.setOffline(false);
     await waitFor(tabA, 'navigator.onLine === true');
