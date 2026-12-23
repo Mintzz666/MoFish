@@ -179,8 +179,10 @@ function connectCdp(wsUrl, { pageDomains = true } = {}) {
     },
     async reload() {
       await ready;
+      const previousDocument = await this.evaluate('performance.timeOrigin');
       await send('Page.reload', { ignoreCache: false });
-      await waitFor(this, 'Boolean(window.__mofish)', { timeoutMs: 90000 });
+      // Page.reload 的回执可能早于导航提交，旧页面上的探针不能当作重载成功。
+      await waitFor(this, `performance.timeOrigin !== ${previousDocument} && Boolean(window.__mofish)`, { timeoutMs: 90000 });
     },
     async box(selector) {
       return this.evaluate(`(()=>{
@@ -875,14 +877,19 @@ async function main() {
     await tabA.setOffline(true);
     await waitFor(tabA, 'navigator.onLine === false');
     await tabA.reload();
-    await waitFor(tabA, `document.getElementById('offline-status')?.textContent.includes('离线 2D 资源已就绪')`, { timeoutMs: 45000 });
+    // 缓存就绪和绘制首帧互不依赖。在 startViews 之前 renderer 还是初值 3d。
+    await waitFor(tabA, `window.__mofish?.performanceInfo?.frames > 0
+      && document.getElementById('offline-status')?.textContent.includes('离线 2D 资源已就绪')`, { timeoutMs: 45000 });
     const offline2d = await tabA.evaluate(`({
       renderer:window.__mofish?.renderer,
+      frames:window.__mofish?.performanceInfo?.frames,
+      offline:!navigator.onLine,
       controller:Boolean(navigator.serviceWorker.controller),
       offlineStatus:document.getElementById('offline-status')?.textContent
     })`);
     check('初装后的 2D 页面断网重载成功',
-      offline2d.renderer === '2d' && offline2d.controller && /离线 2D 资源已就绪/.test(offline2d.offlineStatus || ''),
+      offline2d.renderer === '2d' && offline2d.frames > 0 && offline2d.offline
+        && offline2d.controller && /离线 2D 资源已就绪/.test(offline2d.offlineStatus || ''),
       JSON.stringify(offline2d));
     await tabA.setOffline(false);
     await waitFor(tabA, 'navigator.onLine === true');
@@ -927,14 +934,16 @@ async function main() {
     await tabA.setOffline(true);
     await waitFor(tabA, 'navigator.onLine === false');
     await tabA.reload();
-    await waitFor(tabA, 'window.__mofish?.renderer === "3d"', { timeoutMs: 60000 });
+    await waitFor(tabA, 'window.__mofish?.renderer === "3d" && window.__mofish.performanceInfo?.frames > 0', { timeoutMs: 60000 });
     const offline3d = await tabA.evaluate(`({
       renderer:window.__mofish?.renderer,
+      frames:window.__mofish?.performanceInfo?.frames,
+      offline:!navigator.onLine,
       controller:Boolean(navigator.serviceWorker.controller),
       app:Boolean(window.__mofish)
     })`);
     check('使用过的 3D 资源可断网重开',
-      offline3d.renderer === '3d' && offline3d.controller && offline3d.app,
+      offline3d.renderer === '3d' && offline3d.frames > 0 && offline3d.offline && offline3d.controller && offline3d.app,
       JSON.stringify(offline3d));
     await tabA.setOffline(false);
     await waitFor(tabA, 'navigator.onLine === true');
