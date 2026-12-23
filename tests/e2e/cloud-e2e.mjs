@@ -494,7 +494,7 @@ async function assertResponsiveMoreMenu(page, width, height) {
   check(`${width}×${height} 更多面板无横向溢出`, opened.scrollWidth <= opened.innerWidth,
     `scrollWidth=${opened.scrollWidth}, innerWidth=${opened.innerWidth}`);
   const endState = await page.evaluate(`(()=>{
-    const panel=document.querySelector('.settings-panel'),last=document.getElementById('night');
+    const panel=document.querySelector('.settings-panel'),last=document.getElementById('water-volume');
     panel.scrollTop=panel.scrollHeight;
     const p=panel.getBoundingClientRect(),r=last.getBoundingClientRect();
     return {scrollTop:panel.scrollTop,maxScroll:panel.scrollHeight-panel.clientHeight,
@@ -502,7 +502,7 @@ async function assertResponsiveMoreMenu(page, width, height) {
       last:{top:r.top,bottom:r.bottom,visible:last.getClientRects().length>0,
         withinPanel:r.top>=p.top&&r.bottom<=p.bottom}};
   })()`);
-  check(`${width}×${height} 滚动设置面板可到达夜间选项`, endState.last.visible && endState.last.withinPanel
+  check(`${width}×${height} 滚动设置面板可到达最后一项`, endState.last.visible && endState.last.withinPanel
     && endState.scrollTop >= 0 && endState.maxScroll >= 0, JSON.stringify(endState));
   if (height <= 430) {
     check(`${width}×${height} 横屏菜单内容可内部滚动`, endState.maxScroll > 0
@@ -1699,6 +1699,9 @@ async function main() {
   await waitFor(devicePhaseB, `window.__mofish.renderer === '2d'`);
   check('实际触发 WebGL 上下文丢失后切换到 2D', await devicePhaseB.evaluate(`window.__mofish.renderer === '2d'`));
   check('上下文丢失后鱼的持久状态保留', (await devicePhaseB.evaluate('JSON.stringify(window.__mofish.state.fish)')) === beforeLoss);
+  check('临时退到 2D 不会被记成用户偏好', (await devicePhaseB.evaluate(`JSON.parse(localStorage.getItem('mofish.prefs')||'{}').renderer`)) !== '2d');
+  const recovered = await waitFor(devicePhaseB, `window.__mofish.renderer === '3d' && window.__mofish.performanceInfo?.frames > 0`, { timeoutMs: 30000 });
+  check('显卡中断后自动换回 3D', Boolean(recovered));
 
   const phaseBErrors = devicePhaseB.errors().filter(e => !/Failed to load resource/.test(e));
   check('阶段 B 没有前端异常', phaseBErrors.length === 0, phaseBErrors.slice(0, 3).join(' | '));
@@ -1731,11 +1734,11 @@ function cleanup() {
   }
   try { await preview?.close(); } catch {}
   try { await fakeServer?.close(); } catch {}
-  rmSync(PROFILE, { recursive: true, force: true });
+  rmSync(PROFILE, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   if (process.argv.includes('--keep') || process.exitCode) {
     console.log(`保留本轮测试证据：${RUN_DIR}（浏览器已关闭，profile 已清理）`);
   } else {
-    rmSync(RUN_DIR, { recursive: true, force: true });
+    rmSync(RUN_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     console.log('已关闭本轮浏览器与服务，清理临时目录。');
   }
   })();

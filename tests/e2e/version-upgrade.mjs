@@ -64,6 +64,17 @@ function syntheticBuildId(baseId, label) {
   return createHash('sha256').update(`${baseId}:${label}`).digest('hex').slice(0, 16);
 }
 
+/** 游客每 15 秒结算一次成长；慢一点的机器会恰好跨过一次，所以成长只要求不减少，其余必须一字不差。 */
+function sameAquarium(after, before) {
+  const split = json => {
+    const value = JSON.parse(json), growth = value.fish.map(fish => fish.growth);
+    for (const fish of value.fish) delete fish.growth;
+    return { growth, rest: JSON.stringify(value) };
+  };
+  const a = split(after), b = split(before);
+  return a.rest === b.rest && a.growth.every((value, i) => value >= b.growth[i] && value - b.growth[i] < 0.001);
+}
+
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -498,7 +509,7 @@ async function runLazyRetryOnly(sourceDir, chromeArg) {
       decor:window.__mofish.state.decor
     })`);
     check('首次 3D 加载失败并回退后鱼与造景数据不变',
-      sha256(aquariumContentAfterFailure) === aquariumContentHash,
+      sameAquarium(aquariumContentAfterFailure, aquariumContentBefore),
       `fish=${aquariumSummary.fish.length}; decor=${aquariumSummary.decor.length}; hash=${aquariumContentHash}`);
     const afterFailureCache = await cacheSnapshot(page);
     check('离线失败后 SW 仍未缓存 lazy 3D 模块',
@@ -552,7 +563,7 @@ async function runLazyRetryOnly(sourceDir, chromeArg) {
       decor:window.__mofish.state.decor
     })`);
     check('3D 恢复后鱼与造景数据仍与重试前完全一致',
-      sha256(aquariumContentAfterRetry) === aquariumContentHash,
+      sameAquarium(aquariumContentAfterRetry, aquariumContentBefore),
       `fish=${aquariumSummary.fish.length}; decor=${aquariumSummary.decor.length}; hash=${aquariumContentHash}`);
     await waitFor(page, `(async()=>{
       const cache=await caches.open(${JSON.stringify(baseCache)});
@@ -586,7 +597,7 @@ async function runLazyRetryOnly(sourceDir, chromeArg) {
     await shutdownChrome(browserRun);
     if (preview) await preview.close();
     if (fakeServer) await fakeServer.close();
-    if (profileDir) rmSync(profileDir, { recursive: true, force: true });
+    if (profileDir) rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     report.checks = checks.slice(startCheckIndex);
     report.checkCount = report.checks.length;
     report.finishedAt = new Date().toISOString();
@@ -734,7 +745,7 @@ globalThis.__MOFISH_CONFIG__ = ${JSON.stringify({ supabaseUrl: fakeServer.url, s
     await shutdownChrome(browserRun);
     if (preview) await preview.close();
     if (fakeServer) await fakeServer.close();
-    if (profileDir) rmSync(profileDir, { recursive: true, force: true });
+    if (profileDir) rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     summary.cleanup = {
       profileRemoved: Boolean(profileDir), previewStopped: Boolean(preview),
       fakeSupabaseStopped: Boolean(fakeServer), legacyDistRetained: existsSync(legacyDir)
@@ -1200,7 +1211,7 @@ async function main() {
     await shutdownChrome(browserRun);
     if (preview) await preview.close();
     if (fakeServer) await fakeServer.close();
-    if (profileDir) rmSync(profileDir, { recursive: true, force: true });
+    if (profileDir) rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     report.cleanup = {
       profileRemoved: Boolean(profileDir),
       previewStopped: Boolean(preview),

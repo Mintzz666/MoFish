@@ -327,6 +327,19 @@ const BUBBLE_FRAG = `
 `;
 
 const BUBBLES = 56;
+const LAP = 4 * 3600;
+
+/**
+ * 鱼缸可能一挂就是几天。着色器里的时间太大会丢精度，水面和气泡会发抖：
+ * 满四小时往回拨一圈，正在扩散的涟漪、正在上升的气泡一起平移，看不出接缝。
+ */
+export function rewindClock(elapsed, ripples, born) {
+  if (elapsed < LAP) return elapsed;
+  for (const ripple of ripples) ripple.z -= LAP;
+  for (let i = 0; i < born.count; i += 1) if (born.getX(i) < 1e8) born.setX(i, born.getX(i) - LAP); // 1e8 以上表示还没冒出来
+  born.needsUpdate = true;
+  return elapsed - LAP;
+}
 
 /** 沙床：带厚度的剖面，从侧面和正面玻璃都能看到分层，而不是一张漂着的皮。 */
 function sandGeometry() {
@@ -836,7 +849,7 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
   setBackdrop(null);
 
   function update(dt) {
-    elapsed += dt;
+    elapsed = rewindClock(elapsed + dt, waterMat.uniforms.uRipples.value, bubbleGeo.getAttribute('aBorn'));
     applyCamera(dt);
     if (night !== nightTarget) {
       const step = Math.min(1, dt * 1.6);
@@ -895,8 +908,9 @@ export function createTankScene({ canvas, quality = 'high', reduceMotion = false
     materials.forEach(material => material.dispose());
     geometries.forEach(geometry => geometry.dispose());
     waterBody.dispose();
+    const lost = renderer.getContext?.()?.isContextLost?.();
     renderer.dispose();
-    renderer.forceContextLoss?.();
+    if (!lost) renderer.forceContextLoss?.();
   }
 
   return {

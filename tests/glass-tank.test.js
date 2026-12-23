@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createGlassTank, GLASS_THICKNESS, SUBSTRATE_DEPTH } from '../web/aquarium/glass.js';
-import { TANK, DEFAULT_VIEW, closeDistance, tankFitScale, pixelRatioFor } from '../web/aquarium/scene.js';
+import { TANK, DEFAULT_VIEW, closeDistance, rewindClock, tankFitScale, pixelRatioFor } from '../web/aquarium/scene.js';
 
 test('glass encloses the original interior on five sides and leaves the top open in both qualities', () => {
   for (const quality of ['high', 'low']) {
@@ -103,6 +103,18 @@ test('the rear glass is drawn before the water so its rim never shows through th
   assert.ok(back.renderOrder < water && front.renderOrder > water);
   const rims = group.children.filter((c) => c.name === 'rim-highlight');
   assert.ok(rims.filter((c) => c.position.z < 0).every((c) => c.renderOrder < water));
+});
+
+test('a tank left open for weeks keeps its shader clock small without disturbing ripples or bubbles', () => {
+  const ripples = [new THREE.Vector4(0, 0, 14399.5, 1), new THREE.Vector4(0, 0, -100, 0)];
+  const born = new THREE.BufferAttribute(new Float32Array([14399, 0.01, 0.2, 1e9, 0, 0]), 3);
+  let clock = 0, longest = 0;
+  for (let day = 0; day < 21; day += 1) for (let hour = 0; hour < 24; hour += 1) { clock = rewindClock(clock + 3600, [], new THREE.BufferAttribute(new Float32Array(0), 3)); longest = Math.max(longest, clock); }
+  assert.ok(longest < 4 * 3600 + 1);
+  const after = rewindClock(14400.5, ripples, born);
+  assert.ok(Math.abs(after - ripples[0].z - 1) < 1e-6, 'the ripple is still one second old');
+  assert.ok(Math.abs(after - born.getX(0) - 1.5) < 1e-2, 'the bubble keeps rising from where it was');
+  assert.ok(born.getX(1) > 1e8, 'bubbles that have not appeared stay hidden');
 });
 
 test('resolution follows a pixel budget: crisp on a phone, bounded on a large screen', () => {

@@ -34,6 +34,8 @@ export function createView3D({
   backdrop = null,
   onEat = () => {},
   placeFood = () => false,
+  wheelZooms = () => true,
+  onWheelPassed = () => {},
   onPickFish = () => {},
   onPickDecor = () => {},
   onDecorMove = () => {},
@@ -857,10 +859,13 @@ export function createView3D({
     canvas.addEventListener('pointercancel', finish, { signal: listenerController.signal });
     canvas.addEventListener('pointerleave', onPointerLeave, { signal: listenerController.signal });
 
+    // 滚轮先让给页面滚动。捏合触控板（浏览器会带上 ctrlKey）、按住 Ctrl/⌘，或身后没有页面可滚的沉浸画面，才是缩放。
     const onWheel = (event) => {
+      if (!event.ctrlKey && !event.metaKey && !wheelZooms()) { onWheelPassed(); return; }
       notifyInteraction();
       event.preventDefault();
-      scene3d?.zoom(event.deltaY > 0 ? 1.06 : 0.94);
+      const delta = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 300 : 1);
+      scene3d?.zoom(Math.exp(clamp(delta * (event.ctrlKey ? 0.006 : 0.0006), -0.08, 0.08))); // 捏合的步子很碎，按幅度缩放才跟手
     };
     canvas.addEventListener('wheel', onWheel, { passive: false, signal: listenerController.signal });
 

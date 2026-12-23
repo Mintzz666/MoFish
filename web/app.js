@@ -211,6 +211,14 @@ function disposeView() {
   }
 }
 
+/** 滚轮先让给页面；第一次在鱼缸上滚动时，说一声怎样拉近。 */
+let zoomHinted = false;
+function hintZoom() {
+  if (zoomHinted) return;
+  zoomHinted = true;
+  showTip('按住 ' + (/Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl') + ' 滚动，或双指捏合，可以拉近看。');
+}
+
 function createView(kind) {
   if (kind === '2d') {
     return createView2D({
@@ -232,6 +240,8 @@ function createView(kind) {
     backdrop: backdropPref,
     reduceMotion,
     canFeed: canEditAquarium, placeFood,
+    wheelZooms: () => Boolean(observationUI?.active || document.fullscreenElement) || document.documentElement.scrollHeight <= innerHeight + 2,
+    onWheelPassed: hintZoom,
     onEat: (fishId) => handleEat(fishId),
     onPickFish: (id) => selectFish(id),
     onPickDecor: (id) => { if (id && editMode==='decor') selectDecor(id); },
@@ -239,17 +249,38 @@ function createView(kind) {
     onDecorCancel: cancelDrag,
     onDecorCommit: (id, transform) => moveDecorFromView(id, transform, true),
     onFeed: () => showTip('小鱼正在赶来，今天也有好好吃饭。'),
-    onError: (code) => {
-      if (code === 'context-lost' && !switchingRenderer && viewMode === '3d') {
-        toast('3D 显示中断，已切到 2D 继续使用；鱼缸和存档都没有受影响。');
-        setRenderer('2d', { silent: true });
-      }
-    }
+    onError: (code) => { if (code === 'context-lost' && !switchingRenderer && viewMode === '3d') handleLost3D(); }
   });
 }
 
-async function setRenderer(kind, { silent = false } = {}) {
+/**
+ * 系统有时会收回显卡（切到后台、内存紧张）。先用 2D 顶上，页面可见后自动换回；
+ * 十分钟里断了三次就不再折腾，停在 2D 等用户自己切。
+ */
+const lost3D = [];
+let awaiting3D = false, recoverTimer = null;
+function handleLost3D() {
+  const at = performance.now();
+  while (lost3D.length && at - lost3D[0] > 600000) lost3D.shift();
+  awaiting3D = lost3D.push(at) < 3;
+  toast(awaiting3D ? '3D 画面断了一下，先用 2D 顶着，稍后自动换回；鱼缸和存档都没有受影响。'
+    : '3D 画面连续中断，先用 2D 继续；鱼缸和存档都没有受影响，可以稍后再切回 3D。');
+  setRenderer('2d', { silent: true }).then(recover3D);
+}
+function recover3D() {
+  clearTimeout(recoverTimer);
+  if (!awaiting3D || document.hidden) return; // 切回前台时会再来一次
+  recoverTimer = setTimeout(() => {
+    if (!awaiting3D || document.hidden || viewMode !== '2d') return;
+    awaiting3D = false;
+    setRenderer('3d', { silent: true });
+  }, 2500);
+}
+
+/** remember：只有用户亲手切换才记住。临时故障退到 2D 不改偏好，下次打开仍会先试 3D。 */
+async function setRenderer(kind, { silent = false, remember = false } = {}) {
   if (switchingRenderer || (kind === viewMode && view)) return;
+  if (remember) { awaiting3D = false; writePrefs({ renderer: kind }); }
   switchingRenderer = true;
   $('toggle-2d').disabled = true;
   $('retry-3d').disabled = true;
@@ -299,7 +330,6 @@ async function setRenderer(kind, { silent = false } = {}) {
   }
   view.setState(state);
   view.setNight(lampOff());
-  writePrefs({ renderer: viewMode });
   updateRendererChrome();
   applyEditMode(editMode === 'decor' && viewMode === '3d' ? 'decor' : 'view');
   if (selectedDecorId) view.selectDecor?.(selectedDecorId);
@@ -1150,11 +1180,18 @@ $('fullscreen').onclick = async () => {
 $('camera-reset').onclick = () => {
   if (viewMode === '2d') { toast('2D 模式不需要相机操作。'); return; }
   view?.resetCamera?.();
+  closeSettings();
 };
-$('toggle-2d').onclick = () => setRenderer(viewMode === '3d' ? '2d' : '3d');
+/** 选了会改变画面的设置就收起菜单：手机上它正好盖着鱼缸，不收起来看不到变化。 */
+function closeSettings() {
+  if (!$('more-settings').open) return;
+  $('more-settings').open = false;
+  $('more-button').focus({ preventScroll: true });
+}
+$('toggle-2d').onclick = () => { closeSettings(); setRenderer(viewMode === '3d' ? '2d' : '3d', { remember: true }); };
 $('retry-3d').onclick = () => {
   if (!supportsWebGL()) { toast('这个浏览器环境没有可用的 WebGL。'); return; }
-  setRenderer('3d');
+  setRenderer('3d', { remember: true });
 };
 $('quality').onchange = (event) => {
   quality = ['auto','low','high'].includes(event.target.value) ? event.target.value : 'auto';
@@ -1671,6 +1708,7 @@ document.addEventListener('visibilitychange', () => {
     const away = hiddenAt ? performance.now() - hiddenAt : 0;
     if (away > 60000) awayUntil = performance.now() + 6000;
     applyRuntimeActivity();
+    recover3D();
     if (lampAuto) view?.setNight(lampOff());
     if (away > 300000) setTimeout(() => view?.welcome?.(), 900); // 离开一阵再回来，熟悉的鱼会游过来看你
     if (engine.isCloud || engine.openingPersonal) requestForegroundSync('visible');
