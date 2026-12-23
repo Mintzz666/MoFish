@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 // Reproducible local rendering benchmark for frozen and candidate static builds.
-// Uses the same headless Chromium/SwiftShader flags as tests/e2e/cloud-e2e.mjs.
+// Uses the same headless Chromium renderer as tests/e2e/cloud-e2e.mjs: SwiftShader (CPU) by default,
+// or the graphics card with MOFISH_TEST_RENDERER=gpu on Windows. The two are not comparable; browserArgs in the result says which.
 
 import { spawn } from 'node:child_process';
 import {
@@ -14,6 +15,7 @@ import {
   addDecor, initial, makeFish, starterDecor, validate
 } from '../web/model.js';
 import { startPreviewServer } from './serve.mjs';
+import { rendererArgs, rendererLabel } from '../tests/helpers/chrome-renderer.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_EVIDENCE_DIR = path.join(repo, '.local', 'v02-20261023');
@@ -806,8 +808,8 @@ async function runSoak({ browser, debugPort, previewUrl, prefs, output, record, 
 
 async function launchBrowser(chromePath, profileDir) {
   const args = [
-    '--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--mute-audio', '--disable-gpu', '--hide-scrollbars',
-    '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader',
+    '--headless=new', '--use-mock-keychain', '--password-store=basic', '--disable-sync', '--disable-background-networking', '--mute-audio', '--hide-scrollbars',
+    ...rendererArgs({ disableGpu: true }),
     '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'
   ];
@@ -816,7 +818,7 @@ async function launchBrowser(chromePath, profileDir) {
   child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk.toString()).slice(-12000); });
   let spawnError = null;
   child.once('error', error => { spawnError = error; });
-  console.log(`Chrome PID ${child.pid ?? '启动失败'} · 私有 profile ${profileDir}`);
+  console.log(`Chrome PID ${child.pid ?? '启动失败'} · 渲染 ${rendererLabel()} · 私有 profile ${profileDir}`);
   let port = null;
   let version = null;
   for (let attempt = 0; attempt < 60 && !version; attempt += 1) {
@@ -929,7 +931,7 @@ async function main() {
     console.log(`清理 task-owned Chrome/preview；profile=${profileDir}`);
     await shutdownBrowser(browserRun);
     if (preview) await preview.close();
-    rmSync(profileDir,{recursive:true,force:true});
+    rmSync(profileDir,{recursive:true,force:true,maxRetries:10,retryDelay:200}); // Windows releases the profile a moment after Chrome exits
     record.cleanup.profileRemoved = true;
     record.cleanup.chromeStopped = !browserRun || browserRun.child.exitCode !== null;
     record.cleanup.previewStopped = Boolean(preview);
